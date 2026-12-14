@@ -13,6 +13,24 @@ function toCsv(rows: any[]) {
   return [keys.join(','), ...rows.map(r => keys.map(k => esc(r[k])).join(','))].join('\n');
 }
 
+function Modal({ title, children, onClose, open }: any) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button></div>
+        {children}
+      </div>
+    </div>
+  );
+}
+function Input({label, className, ...props}: any) {
+  return (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><input {...props} className={`mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm ${className||''}`} /></label>);
+}
+function SelectField({label, children, className, ...props}: any) {
+  return (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><select {...props} className={`mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white ${className||''}`}>{children}</select></label>);
+}
+
 export default function AdminWorkspace({ menu, data, session, runAction, busy }: any) {
   const users = data.users || []; const bahan = data.bahan || []; const produk = data.produk || []; const bom = data.bom || []; const machines = data.machines || [];
   const coa = data.coa || []; const logs = data.webhookLogs || []; const customers = data.customers || []; const suppliers = data.suppliers || [];
@@ -29,24 +47,6 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
 
   const exportAllJson = () => download(`mpress-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(data, null, 2), 'application/json');
   const exportCsv = (name: string, rows: any[]) => download(name, toCsv(rows), 'text/csv');
-
-  const Modal = ({ title, children }: any) => !modal ? null : (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={close}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={close} className="px-2 py-1 text-slate-500">✕</button></div>
-        {children}
-      </div>
-    </div>
-  );
-  const Input = ({label, ...props}: any) => (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><input {...props} className={`mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm ${props.className||''}`} /></label>);
-  const Select = ({label, children, ...props}: any) => (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><select {...props} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">{children}</select></label>);
-
-  const HeaderActions = () => (
-    <div className="flex flex-wrap gap-2">
-      <button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Download Backup (JSON)</button>
-      <button onClick={() => exportCsv('users.csv', users)} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-800 text-xs font-semibold">Export CSV (tab aktif)</button>
-    </div>
-  );
   if (menu === 'users') {
     return <div className="space-y-4">
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -55,13 +55,13 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
       </div>
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Nama</th><th className="p-2 text-left">Email</th><th className="p-2 text-left">Role</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Aksi</th></tr></thead><tbody className="divide-y">{users.map((u:any)=>(<tr key={u.id}><td className="p-2 font-medium">{u.name}{u.id===session?.id && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">Akun Anda</span>}</td><td className="p-2 font-mono">{u.email}</td><td className="p-2">{u.role}</td><td className="p-2">{u.isActive?'AKTIF':'NONAKTIF'}</td><td className="p-2"><div className="flex flex-wrap gap-1"><button onClick={()=>open('user','edit',u)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>{ const np = prompt('Password baru untuk '+u.email+':'); if(np) submit('ADMIN_RESET_PASSWORD',{userId:u.id,newPassword:np}); }} className="px-2 py-1 rounded bg-amber-50 text-amber-700">Reset PW</button><button onClick={()=>submit('ADMIN_UPDATE_USER',{userId:u.id, isActive: !u.isActive, name:u.name, email:u.email, role:u.role})} className="px-2 py-1 rounded bg-slate-100">{u.isActive?'Nonaktifkan':'Aktifkan'}</button><button disabled={u.id===session?.id} onClick={()=>confirmDo('Hapus user '+u.email+'? (gagal jika ada histori transaksi)', 'ADMIN_DELETE_USER', {userId:u.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700 disabled:opacity-40">Hapus</button></div></td></tr>))}</tbody></table></div>
 
-      <Modal title={modal?.mode==='create'?'Tambah User':'Edit User'}>
+      <Modal open={!!modal} onClose={close} title={modal?.mode==='create'?'Tambah User':'Edit User'}>
         {modal?.type==='user' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="Nama" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
           <Input label="Email" value={form.email||''} onChange={(e:any)=>setForm({...form,email:e.target.value})} />
           {modal.mode==='create' && <Input label="Password" type="password" value={form.password||''} onChange={(e:any)=>setForm({...form,password:e.target.value})} />}
-          <Select label="Role" value={form.role||'OPERATOR'} onChange={(e:any)=>setForm({...form,role:e.target.value})}><option value="ADMIN">ADMIN</option><option value="HOD">HOD</option><option value="OPERATOR">OPERATOR</option><option value="FAT">FAT</option></Select>
-          <Select label="Status" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">AKTIF</option><option value="false">NONAKTIF</option></Select>
+          <SelectField label="Role" value={form.role||'OPERATOR'} onChange={(e:any)=>setForm({...form,role:e.target.value})}><option value="ADMIN">ADMIN</option><option value="HOD">HOD</option><option value="OPERATOR">OPERATOR</option><option value="FAT">FAT</option></SelectField>
+          <SelectField label="Status" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">AKTIF</option><option value="false">NONAKTIF</option></SelectField>
           <div className="md:col-span-2 flex justify-end gap-2 mt-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=> modal.mode==='create' ? submit('ADMIN_CREATE_USER', form) : submit('ADMIN_UPDATE_USER', {userId: modal.row.id, ...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>}
       </Modal>
@@ -107,11 +107,11 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
         </div>
       </div>}
 
-      <Modal title={`${modal?.mode==='create'?'Tambah':'Edit'} ${modal?.type||''}`}>
+      <Modal open={!!modal} onClose={close} title={`${modal?.mode==='create'?'Tambah':'Edit'} ${modal?.type||''}`}>
         {modal?.type==='bahan' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="SKU Code" value={form.skuCode||''} onChange={(e:any)=>setForm({...form,skuCode:e.target.value})} />
           <Input label="Nama Bahan" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
-          <Select label="Kategori" value={form.category||'PAPER'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="PAPER">PAPER</option><option value="INK">INK</option><option value="PLATE">PLATE</option><option value="LAMINATION">LAMINATION</option><option value="CONSUMABLE">CONSUMABLE</option></Select>
+          <SelectField label="Kategori" value={form.category||'PAPER'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="PAPER">PAPER</option><option value="INK">INK</option><option value="PLATE">PLATE</option><option value="LAMINATION">LAMINATION</option><option value="CONSUMABLE">CONSUMABLE</option></SelectField>
           <Input label="Satuan" value={form.unit||''} onChange={(e:any)=>setForm({...form,unit:e.target.value})} />
           <Input label="Lokasi Rak" value={form.rackLocation||''} onChange={(e:any)=>setForm({...form,rackLocation:e.target.value})} />
           <Input label="Min Stok" type="number" value={form.minStockThreshold ?? 0} onChange={(e:any)=>setForm({...form,minStockThreshold:e.target.value})} />
@@ -129,8 +129,8 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>{ let specs={}; try{specs=JSON.parse(form.defaultSpecs||'{}');}catch{alert('JSON specs tidak valid'); return;} submit(modal.mode==='create'?'ADMIN_CREATE_PRODUK':'ADMIN_UPDATE_PRODUK', modal.mode==='create'?{...form,defaultSpecs:specs}:{produkId:modal.row.id,...form,defaultSpecs:specs}); }} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>}
         {modal?.type==='bom' && <div className="grid md:grid-cols-2 gap-3">
-          <Select label="Produk" value={form.productId||''} onChange={(e:any)=>setForm({...form,productId:e.target.value})}>{produk.map((p:any)=>(<option key={p.id} value={p.id}>{p.productCode} — {p.name}</option>))}</Select>
-          <Select label="Bahan" value={form.bahanId||''} onChange={(e:any)=>setForm({...form,bahanId:e.target.value})}>{bahan.map((b:any)=>(<option key={b.id} value={b.id}>{b.skuCode} — {b.name}</option>))}</Select>
+          <SelectField label="Produk" value={form.productId||''} onChange={(e:any)=>setForm({...form,productId:e.target.value})}>{produk.map((p:any)=>(<option key={p.id} value={p.id}>{p.productCode} — {p.name}</option>))}</SelectField>
+          <SelectField label="Bahan" value={form.bahanId||''} onChange={(e:any)=>setForm({...form,bahanId:e.target.value})}>{bahan.map((b:any)=>(<option key={b.id} value={b.id}>{b.skuCode} — {b.name}</option>))}</SelectField>
           <Input label="Qty per Unit" type="number" step="0.0001" value={form.qtyPerUnit ?? 0} onChange={(e:any)=>setForm({...form,qtyPerUnit:e.target.value})} />
           <Input label="Waste Allowance %" type="number" step="0.01" value={form.wasteAllowancePct ?? 0} onChange={(e:any)=>setForm({...form,wasteAllowancePct:e.target.value})} />
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit('ADMIN_UPSERT_BOM',{...form,bomId: modal.mode==='edit'?modal.row.id:undefined})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan BOM</button></div>
@@ -138,8 +138,8 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
         {modal?.type==='machine' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="Kode Mesin" value={form.machineCode||''} onChange={(e:any)=>setForm({...form,machineCode:e.target.value})} />
           <Input label="Nama Mesin" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
-          <Select label="Kategori" value={form.category||'OFFSET'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="OFFSET">OFFSET</option><option value="DIGITAL">DIGITAL</option><option value="FINISHING">FINISHING</option></Select>
-          <Select label="Status" value={form.status||'IDLE'} onChange={(e:any)=>setForm({...form,status:e.target.value})}><option value="IDLE">IDLE</option><option value="RUNNING">RUNNING</option><option value="MAINTENANCE">MAINTENANCE</option></Select>
+          <SelectField label="Kategori" value={form.category||'OFFSET'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="OFFSET">OFFSET</option><option value="DIGITAL">DIGITAL</option><option value="FINISHING">FINISHING</option></SelectField>
+          <SelectField label="Status" value={form.status||'IDLE'} onChange={(e:any)=>setForm({...form,status:e.target.value})}><option value="IDLE">IDLE</option><option value="RUNNING">RUNNING</option><option value="MAINTENANCE">MAINTENANCE</option></SelectField>
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_MACHINE':'ADMIN_UPDATE_MACHINE', modal.mode==='create'?form:{machineId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>}
         {modal?.type==='customer' && <div className="grid md:grid-cols-2 gap-3">
@@ -148,7 +148,7 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
           <Input label="NPWP" value={form.npwp||''} onChange={(e:any)=>setForm({...form,npwp:e.target.value})} />
           <Input label="Alamat" value={form.address||''} onChange={(e:any)=>setForm({...form,address:e.target.value})} />
           <Input label="Termin (hari)" type="number" value={form.paymentTermsDays ?? 30} onChange={(e:any)=>setForm({...form,paymentTermsDays:e.target.value})} />
-          <Select label="Entitas WMS" value={String(!!form.isWmsEntity)} onChange={(e:any)=>setForm({...form,isWmsEntity:e.target.value==='true'})}><option value="false">Tidak</option><option value="true">Ya</option></Select>
+          <SelectField label="Entitas WMS" value={String(!!form.isWmsEntity)} onChange={(e:any)=>setForm({...form,isWmsEntity:e.target.value==='true'})}><option value="false">Tidak</option><option value="true">Ya</option></SelectField>
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_CUSTOMER':'ADMIN_UPDATE_CUSTOMER', modal.mode==='create'?form:{customerId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>}
         {modal?.type==='supplier' && <div className="grid md:grid-cols-2 gap-3">
@@ -178,13 +178,13 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
         </div>
       </div>
 
-      <Modal title={`${modal?.mode==='create'?'Tambah':'Edit'} COA`}>
+      <Modal open={!!modal} onClose={close} title={`${modal?.mode==='create'?'Tambah':'Edit'} COA`}>
         {modal?.type==='coa' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="Kode Akun" value={form.accountCode||''} onChange={(e:any)=>setForm({...form,accountCode:e.target.value})} />
           <Input label="Nama Akun" value={form.accountName||''} onChange={(e:any)=>setForm({...form,accountName:e.target.value})} />
-          <Select label="Tipe" value={form.accountType||'ASSET'} onChange={(e:any)=>setForm({...form,accountType:e.target.value})}><option value="ASSET">ASSET</option><option value="LIABILITY">LIABILITY</option><option value="EQUITY">EQUITY</option><option value="REVENUE">REVENUE</option><option value="COGS">COGS</option><option value="EXPENSE">EXPENSE</option></Select>
-          <Select label="Saldo Normal" value={form.normalBalance||'DEBIT'} onChange={(e:any)=>setForm({...form,normalBalance:e.target.value})}><option value="DEBIT">DEBIT</option><option value="CREDIT">CREDIT</option></Select>
-          <Select label="Aktif" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">Aktif</option><option value="false">Nonaktif</option></Select>
+          <SelectField label="Tipe" value={form.accountType||'ASSET'} onChange={(e:any)=>setForm({...form,accountType:e.target.value})}><option value="ASSET">ASSET</option><option value="LIABILITY">LIABILITY</option><option value="EQUITY">EQUITY</option><option value="REVENUE">REVENUE</option><option value="COGS">COGS</option><option value="EXPENSE">EXPENSE</option></SelectField>
+          <SelectField label="Saldo Normal" value={form.normalBalance||'DEBIT'} onChange={(e:any)=>setForm({...form,normalBalance:e.target.value})}><option value="DEBIT">DEBIT</option><option value="CREDIT">CREDIT</option></SelectField>
+          <SelectField label="Aktif" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">Aktif</option><option value="false">Nonaktif</option></SelectField>
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_COA':'ADMIN_UPDATE_COA', modal.mode==='create'?form:{coaId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>}
       </Modal>
@@ -213,3 +213,4 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
     </div>
   </div>;
 }
+

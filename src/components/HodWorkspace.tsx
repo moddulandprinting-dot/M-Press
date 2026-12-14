@@ -7,6 +7,17 @@ function badge(status: string) {
   return <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${map[status]||'bg-slate-100 text-slate-700'}`}>{status}</span>;
 }
 
+function ModalShell({title, children, onClose}:any) {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e)=>e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button></div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function HodWorkspace({ menu, data, session, runAction, busy }: any) {
   const [selMachine, setSelMachine] = useState<Record<string,string>>({});
   const [selOperator, setSelOperator] = useState<Record<string,string>>({});
@@ -63,14 +74,7 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
     });
   };
 
-  const ModalShell = ({title, children, onClose}:any) => (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e)=>e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button></div>
-        {children}
-      </div>
-    </div>
-  );
+
   if (menu === 'dashboard') {
     return <div className="space-y-4">
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -293,3 +297,4 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
 
   return null;
 }
+
