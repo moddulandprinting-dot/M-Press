@@ -958,14 +958,14 @@ export async function POST(req: NextRequest) {
 
     if (action === 'ADMIN_CREATE_COA') {
       needAdmin();
-      const { accountCode,accountName,accountType,normalBalance,isActive } = body; if(!accountCode||!accountName||!accountType||!normalBalance) return badRequest('accountCode,accountName,accountType,normalBalance wajib diisi');
-      await db.transaction(async (tx)=>{ await tx.insert(coa).values({accountCode,accountName,accountType,normalBalance,isActive: isActive ?? true}); });
+      const { accountCode,accountName,accountType,normalBalance,isActive,subCategory } = body; if(!accountCode||!accountName||!accountType||!normalBalance) return badRequest('accountCode,accountName,accountType,normalBalance wajib diisi');
+      await db.transaction(async (tx)=>{ await tx.insert(coa).values({accountCode,accountName,accountType,subCategory: subCategory || null, normalBalance,isActive: isActive ?? true}); });
       return NextResponse.json({success:true,ok:true});
     }
     if (action === 'ADMIN_UPDATE_COA') {
       needAdmin();
-      const { coaId,accountCode,accountName,accountType,normalBalance,isActive } = body; if(!coaId) return badRequest('coaId wajib diisi');
-      await db.transaction(async (tx)=>{ const [c]=await tx.select().from(coa).where(eq(coa.id,coaId)); if(!c) throw new Error('COA tidak ditemukan'); await tx.update(coa).set({accountCode:accountCode??c.accountCode,accountName:accountName??c.accountName,accountType:accountType??c.accountType,normalBalance:normalBalance??c.normalBalance,isActive: typeof isActive==='boolean'?isActive:c.isActive}).where(eq(coa.id,coaId)); });
+      const { coaId,accountCode,accountName,accountType,normalBalance,isActive,subCategory } = body; if(!coaId) return badRequest('coaId wajib diisi');
+      await db.transaction(async (tx)=>{ const [c]=await tx.select().from(coa).where(eq(coa.id,coaId)); if(!c) throw new Error('COA tidak ditemukan'); await tx.update(coa).set({accountCode:accountCode??c.accountCode,accountName:accountName??c.accountName,accountType:accountType??c.accountType,subCategory: subCategory ?? (c as any).subCategory ?? null, normalBalance:normalBalance??c.normalBalance,isActive: typeof isActive==='boolean'?isActive:c.isActive}).where(eq(coa.id,coaId)); });
       return NextResponse.json({success:true,ok:true});
     }
     if (action === 'ADMIN_DELETE_COA') {
@@ -1074,8 +1074,8 @@ export async function POST(req: NextRequest) {
       const normBool = (v:any, def:boolean|null=null) => {
         const t = String(v ?? '').trim().toLowerCase();
         if (t === '') return def;
-        if (['true','1','ya','yes','y'].includes(t)) return true;
-        if (['false','0','tidak','no','n'].includes(t)) return false;
+        if (['true','1','ya','yes','y','aktif','active'].includes(t)) return true;
+        if (['false','0','tidak','no','n','nonaktif','non aktif','inactive'].includes(t)) return false;
         return def;
       };
       const normNum = (v:any) => { const t = String(v ?? '').trim().replace(/,/g,''); if (t==='') return null; const n = Number(t); return Number.isFinite(n) ? n : NaN; };
@@ -1217,14 +1217,23 @@ export async function POST(req: NextRequest) {
             if (Number.isNaN(terms) || (terms??0) < 0) { preview.push(err(rowNum,code,'payment_terms_days tidak valid')); continue; }
             preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'Supplier existing akan diupdate':'Supplier baru akan dibuat', { supplier_code:code,name:name||(existing?.name||''),npwp,phone,payment_terms_days:terms??existing?.paymentTermsDays??30 }));
           } else if (entity === 'coa') {
-            const code = normStr(r.account_code); const name = normStr(r.account_name); const type = normStr(r.account_type).toUpperCase(); const nb = normStr(r.normal_balance).toUpperCase(); const isActive = normBool(r.is_active, true);
-            if (!code) { preview.push(err(rowNum,code,'account_code wajib diisi')); continue; }
+            const code = normStr(r.account_code || r.kode_akun);
+            const name = normStr(r.account_name || r.nama_akun);
+            const rawType = normStr(r.account_type || r.kelompok).toUpperCase();
+            const subCategory = normStr(r.sub_category || r.sub_kelompok) || null;
+            const rawNb = normStr(r.normal_balance || r.saldo_normal).toUpperCase();
+            const isActive = normBool(r.is_active ?? r.aktif, true);
+            const typeMap: Record<string,string> = { AKTIVA:'ASSET', ASET:'ASSET', ASSET:'ASSET', LIABILITAS:'LIABILITY', KEWAJIBAN:'LIABILITY', HUTANG:'LIABILITY', UTANG:'LIABILITY', LIABILITY:'LIABILITY', EKUITAS:'EQUITY', MODAL:'EQUITY', EQUITY:'EQUITY', PENDAPATAN:'REVENUE', REVENUE:'REVENUE', HPP:'COGS', 'HARGA POKOK PENJUALAN':'COGS', COGS:'COGS', BEBAN:'EXPENSE', 'BEBAN OPERASIONAL':'EXPENSE', 'BIAYA PRODUKSI':'EXPENSE', 'BIAYA OPERASIONAL':'EXPENSE', 'BIAYA NON OPERASIONAL':'EXPENSE', EXPENSE:'EXPENSE' };
+            const nbMap: Record<string,string> = { DEBIT:'DEBIT', D:'DEBIT', KREDIT:'CREDIT', CREDIT:'CREDIT', K:'CREDIT' };
+            const type = rawType ? (typeMap[rawType] || rawType) : '';
+            const nb = rawNb ? (nbMap[rawNb] || rawNb) : '';
+            if (!code) { preview.push(err(rowNum,code,'account_code/kode_akun wajib diisi')); continue; }
             const key='coa:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat account_code di file')); continue; } seen.add(key);
             const existing = byCoa.get(code.toLowerCase());
-            if (!existing && (!name || !type || !nb)) { preview.push(err(rowNum,code,'COA baru wajib isi account_name,account_type,normal_balance')); continue; }
-            if (type && !['ASSET','LIABILITY','EQUITY','REVENUE','COGS','EXPENSE'].includes(type)) { preview.push(err(rowNum,code,'account_type tidak valid')); continue; }
-            if (nb && !['DEBIT','CREDIT'].includes(nb)) { preview.push(err(rowNum,code,'normal_balance tidak valid')); continue; }
-            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'COA existing akan diupdate':'COA baru akan dibuat', { account_code:code,account_name:name||(existing?.accountName||''),account_type:type||(existing?.accountType||'ASSET'),normal_balance:nb||(existing?.normalBalance||'DEBIT'),is_active:isActive==null?(existing?.isActive??true):!!isActive }));
+            if (!existing && (!name || !type || !nb)) { preview.push(err(rowNum,code,'COA baru wajib isi nama_akun,kelompok,saldo_normal')); continue; }
+            if (type && !['ASSET','LIABILITY','EQUITY','REVENUE','COGS','EXPENSE'].includes(type)) { preview.push(err(rowNum,code,'kelompok/account_type tidak valid: ' + rawType)); continue; }
+            if (nb && !['DEBIT','CREDIT'].includes(nb)) { preview.push(err(rowNum,code,'saldo_normal/normal_balance tidak valid: ' + rawNb)); continue; }
+            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'COA existing akan diupdate':'COA baru akan dibuat', { account_code:code,account_name:name||(existing?.accountName||''),account_type:type||(existing?.accountType||'ASSET'),sub_category:subCategory ?? ((existing as any)?.subCategory ?? null),normal_balance:nb||(existing?.normalBalance||'DEBIT'),is_active:isActive==null?(existing?.isActive??true):!!isActive }));
           } else if (entity === 'wms_orders') {
             const po = normStr(r.wms_po_number); const client = normStr(r.client_name); const pcode = normStr(r.product_code);
             const itemName = normStr(r.item_name); const qty = normInt(r.quantity_ordered); const unit = normStr(r.unit); const price = normNum(r.unit_price); const deadline = normDate(r.deadline);
@@ -1349,8 +1358,8 @@ export async function POST(req: NextRequest) {
             else { await tx.update(masterSupplier).set({ supplierCode:n.supplier_code, name:n.name, npwp:n.npwp??existing.npwp, phone:n.phone??existing.phone, paymentTermsDays:Number(n.payment_terms_days ?? existing.paymentTermsDays) }).where(eq(masterSupplier.id, existing.id)); updated++; }
           } else if (entity === 'coa') {
             const existing = byCoa.get(String(n.account_code).toLowerCase());
-            if (!existing) { await tx.insert(coa).values({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type, normalBalance:n.normal_balance, isActive: typeof n.is_active==='boolean'?n.is_active:true }); inserted++; }
-            else { await tx.update(coa).set({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type||existing.accountType, normalBalance:n.normal_balance||existing.normalBalance, isActive: typeof n.is_active==='boolean'?n.is_active:existing.isActive }).where(eq(coa.id, existing.id)); updated++; }
+            if (!existing) { await tx.insert(coa).values({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type, subCategory: n.sub_category || null, normalBalance:n.normal_balance, isActive: typeof n.is_active==='boolean'?n.is_active:true }); inserted++; }
+            else { await tx.update(coa).set({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type||existing.accountType, subCategory: n.sub_category ?? (existing as any).subCategory ?? null, normalBalance:n.normal_balance||existing.normalBalance, isActive: typeof n.is_active==='boolean'?n.is_active:existing.isActive }).where(eq(coa.id, existing.id)); updated++; }
           } else if (entity === 'wms_orders') {
             const existing = byPo.get(String(n.wms_po_number).toLowerCase());
             if (!existing) {

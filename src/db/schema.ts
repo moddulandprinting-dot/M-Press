@@ -88,6 +88,7 @@ export const coa = pgTable('coa', {
   accountCode: varchar('account_code', { length: 20 }).notNull().unique(),
   accountName: varchar('account_name', { length: 150 }).notNull(),
   accountType: coaTypeEnum('account_type').notNull(),
+  subCategory: varchar('sub_category', { length: 100 }),
   normalBalance: normalBalanceEnum('normal_balance').notNull(),
   isActive: boolean('is_active').notNull().default(true),
 });

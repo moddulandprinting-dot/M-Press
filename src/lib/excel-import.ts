@@ -40,8 +40,8 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
   },
   coa: {
     label: 'Master COA',
-    columns: ['account_code','account_name','account_type','normal_balance','is_active'],
-    sample: { account_code:'1141', account_name:'Persediaan Bahan Baku', account_type:'ASSET', normal_balance:'DEBIT', is_active:'TRUE' },
+    columns: ['Kode Akun','Nama Akun','Kelompok','Sub Kelompok','Saldo Normal','Aktif'],
+    sample: { 'Kode Akun':'1-101', 'Nama Akun':'KAS', 'Kelompok':'Aktiva', 'Sub Kelompok':'Aktiva Lancar', 'Saldo Normal':'Debit', 'Aktif':'TRUE' },
   },
   wms_orders: {
     label: 'Order WMS Massal',
@@ -76,6 +76,50 @@ function normalizeHeader(h: any) {
   return String(h ?? '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
 }
 
+const HEADER_ALIASES: Record<string, string> = {
+  kode_akun: 'account_code', kode: 'account_code',
+  nama_akun: 'account_name',
+  kelompok_akun: 'account_type', kelompok: 'account_type', tipe_akun: 'account_type',
+  sub_kelompok: 'sub_category', sub_kategori: 'sub_category', subkelompok: 'sub_category',
+  saldo_normal: 'normal_balance',
+  aktif: 'is_active', status_aktif: 'is_active',
+  nama: 'name', surel: 'email',
+  kata_sandi: 'password', sandi: 'password',
+  peran: 'role', jabatan: 'role',
+  kode_bahan: 'sku_code', sku: 'sku_code', nama_bahan: 'name',
+  kategori: 'category', satuan: 'unit',
+  lokasi_rak: 'rack_location', rak: 'rack_location',
+  stok_minimum: 'min_stock_threshold', min_stok: 'min_stock_threshold',
+  harga_pokok: 'moving_avg_cost', hpp_rata_rata: 'moving_avg_cost',
+  stok_saat_ini: 'current_stock', stok: 'current_stock', stok_awal: 'current_stock',
+  kode_produk: 'product_code', nama_produk: 'name',
+  harga_jual: 'base_selling_price', harga_jual_dasar: 'base_selling_price',
+  bahan: 'material', ukuran: 'size', warna: 'color',
+  qty_per_unit_bom: 'qty_per_unit', allowance_waste_persen: 'waste_allowance_pct', waste_persen: 'waste_allowance_pct',
+  kode_mesin: 'machine_code', nama_mesin: 'name', status_mesin: 'status',
+  kode_customer: 'customer_code', kode_pelanggan: 'customer_code', nama_customer: 'name', nama_pelanggan: 'name',
+  alamat: 'address', termin_hari: 'payment_terms_days', termin_pembayaran_hari: 'payment_terms_days',
+  entitas_wms: 'is_wms_entity', wms: 'is_wms_entity',
+  kode_supplier: 'supplier_code', nama_supplier: 'name',
+  telepon: 'phone', no_telp: 'phone', no_hp: 'phone',
+  no_po_wms: 'wms_po_number', nomor_po_wms: 'wms_po_number',
+  nama_klien: 'client_name', klien: 'client_name',
+  nama_item: 'item_name', item: 'item_name',
+  qty_order: 'quantity_ordered', jumlah_order: 'quantity_ordered', qty: 'quantity_ordered',
+  harga_satuan: 'unit_price', tenggat: 'deadline', tanggal_deadline: 'deadline',
+};
+
+function normalizeImportRow(rawRow: Record<string, any>) {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawRow || {})) {
+    if (k === '__rowNum') { out.__rowNum = v; continue; }
+    const nk = normalizeHeader(k);
+    const alias = HEADER_ALIASES[nk] || nk;
+    if (out[alias] === undefined || String(out[alias]).trim() === '') out[alias] = v;
+  }
+  return out;
+}
+
 export async function parseImportFile(file: File): Promise<Record<string, any>[]> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array', cellDates: true });
@@ -91,7 +135,7 @@ export async function parseImportFile(file: File): Promise<Record<string, any>[]
     if (!arr || arr.every((v) => String(v ?? '').trim() === '')) continue;
     const obj: Record<string, any> = { __rowNum: i + 1 }; // excel row number
     headers.forEach((h, idx) => { if (h) obj[h] = arr[idx] ?? ''; });
-    rows.push(obj);
+    rows.push(normalizeImportRow(obj));
   }
   return rows;
 }
