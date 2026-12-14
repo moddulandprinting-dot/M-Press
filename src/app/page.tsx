@@ -6,7 +6,6 @@ import {
   ClipboardList,
   PackageCheck,
   Receipt,
-  Settings,
   PlusCircle,
   Play,
   CheckCircle2,
@@ -14,12 +13,14 @@ import {
   RefreshCw,
   BookOpen,
   ArrowRightLeft,
+  LogOut,
 } from 'lucide-react';
 
 type Role = 'HOD' | 'OPERATOR' | 'FAT' | 'ADMIN';
 
 export default function MPressApp() {
   const [role, setRole] = useState<Role>('HOD');
+  const [session, setSession] = useState<any>(null);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -37,9 +38,18 @@ export default function MPressApp() {
 
   const fetchState = async () => {
     try {
-      const res = await fetch('/api/mpress');
+      const res = await fetch('/api/mpress', { cache: 'no-store' });
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
       const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Gagal memuat data');
       setData(json);
+      if (json.session) {
+        setSession(json.session);
+        setRole(json.session.role);
+      }
       if (json.bahan?.length && !soBahanId) {
         setSoBahanId(json.bahan[0].id);
       }
@@ -52,6 +62,7 @@ export default function MPressApp() {
 
   useEffect(() => {
     fetchState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const runAction = async (payload: any) => {
@@ -63,6 +74,10 @@ export default function MPressApp() {
         body: JSON.stringify(payload),
       });
       const json = await res.json();
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
       if (!res.ok) throw new Error(json.error || 'Terjadi kesalahan');
       await fetchState();
     } catch (err: any) {
@@ -70,6 +85,11 @@ export default function MPressApp() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const logout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login';
   };
 
   if (loading || !data) {
@@ -83,10 +103,8 @@ export default function MPressApp() {
     );
   }
 
-  const hodUser = data.users?.find((u: any) => u.role === 'HOD');
-  const opUser = data.users?.find((u: any) => u.role === 'OPERATOR');
-  const fatUser = data.users?.find((u: any) => u.role === 'FAT');
   const operators = data.users?.filter((u: any) => u.role === 'OPERATOR') || [];
+  const canSwitchRole = session?.role === 'ADMIN'; // admin boleh preview; role lain terkunci
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 pb-20">
@@ -101,19 +119,21 @@ export default function MPressApp() {
               <h1 className="font-bold text-base md:text-lg tracking-tight leading-none">
                 M-PRESS <span className="text-xs font-normal text-emerald-400">MODULLAND</span>
               </h1>
-              <p className="text-[11px] text-slate-400">Neon Serverless PostgreSQL • WMS Bridge</p>
+              <p className="text-[11px] text-slate-400">Neon Serverless PostgreSQL | WMS Bridge</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              disabled={busy}
-              onClick={() => runAction({ action: 'SIMULATE_WMS_PO' })}
-              className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-lg transition disabled:opacity-50"
-            >
-              <PlusCircle className="w-4 h-4" />
-              Simulasi Order WMS (APV)
-            </button>
+            {(session?.role === 'ADMIN' || session?.role === 'HOD') && (
+              <button
+                disabled={busy}
+                onClick={() => runAction({ action: 'SIMULATE_WMS_PO' })}
+                className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-3 py-2 rounded-lg transition disabled:opacity-50"
+              >
+                <PlusCircle className="w-4 h-4" />
+                Simulasi Order WMS (APV)
+              </button>
+            )}
             <button
               onClick={fetchState}
               className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300"
@@ -121,29 +141,45 @@ export default function MPressApp() {
             >
               <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
             </button>
+            <button
+              onClick={logout}
+              className="flex items-center gap-1.5 p-2 md:px-3 bg-slate-800 hover:bg-rose-700 rounded-lg text-slate-200 text-xs font-semibold"
+              title="Logout"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden md:inline">Logout</span>
+            </button>
           </div>
         </div>
 
-        {/* ROLE SWITCHER */}
+        {/* ROLE / SESSION BAR */}
         <div className="bg-slate-800 border-t border-slate-700">
           <div className="max-w-6xl mx-auto px-4 py-2 flex items-center gap-2 overflow-x-auto">
-            <span className="text-xs text-slate-400 mr-1 whitespace-nowrap">Role Aktif:</span>
-            {(['HOD', 'OPERATOR', 'FAT', 'ADMIN'] as Role[]).map((r) => (
-              <button
-                key={r}
-                onClick={() => setRole(r)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition ${
-                  role === r
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-slate-700/70 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                {r === 'HOD' && 'HOD Produksi'}
-                {r === 'OPERATOR' && 'Staff Operator'}
-                {r === 'FAT' && 'Staff FAT (Finance/Tax)'}
-                {r === 'ADMIN' && 'Admin & Webhook'}
-              </button>
-            ))}
+            <span className="text-xs text-slate-300 whitespace-nowrap">
+              Login: <b className="text-emerald-400">{session?.name}</b> ({session?.role})
+            </span>
+            <span className="text-slate-600">|</span>
+            <span className="text-xs text-slate-400 mr-1 whitespace-nowrap">Tampilan:</span>
+            {(['HOD', 'OPERATOR', 'FAT', 'ADMIN'] as Role[]).map((r) => {
+              const allowed = canSwitchRole || session?.role === r;
+              if (!allowed) return null;
+              return (
+                <button
+                  key={r}
+                  onClick={() => setRole(r)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition ${
+                    role === r
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-slate-700/70 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {r === 'HOD' && 'HOD Produksi'}
+                  {r === 'OPERATOR' && 'Staff Operator'}
+                  {r === 'FAT' && 'Staff FAT (Finance/Tax)'}
+                  {r === 'ADMIN' && 'Admin & Webhook'}
+                </button>
+              );
+            })}
           </div>
         </div>
       </header>
@@ -206,11 +242,11 @@ export default function MPressApp() {
                       </div>
                       <h3 className="font-bold text-slate-900">{order.itemName}</h3>
                       <p className="text-xs text-slate-500">
-                        Klien: <b>{order.clientName}</b> • Qty: <b>{order.quantityOrdered} {order.unit}</b>
+                        Klien: <b>{order.clientName}</b> | Qty: <b>{order.quantityOrdered} {order.unit}</b>
                       </p>
                     </div>
 
-                    {order.productionStatus === 'NEW_FROM_WMS' && (
+                    {order.productionStatus === 'NEW_FROM_WMS' && (session?.role === 'HOD' || session?.role === 'ADMIN') && (
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                         <select
                           className="text-xs border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
@@ -242,7 +278,6 @@ export default function MPressApp() {
                               orderId: order.id,
                               machineId: selectedMachine[order.id] || data.machines[0]?.id,
                               operatorId: selectedOperator[order.id] || operators[0]?.id,
-                              hodId: hodUser?.id,
                             })
                           }
                           className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-lg"
@@ -257,7 +292,6 @@ export default function MPressApp() {
             </section>
           </>
         )}
-
         {/* ================= ROLE: STAFF OPERATOR ================= */}
         {role === 'OPERATOR' && (
           <div className="space-y-6">
@@ -281,7 +315,7 @@ export default function MPressApp() {
                     <div key={task.id} className="p-4 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs font-bold bg-blue-50 text-blue-700 px-2 py-1 rounded">
-                          {task.spkNumber} • {order.wmsPoNumber}
+                          {task.spkNumber} | {order.wmsPoNumber}
                         </span>
                         <span className="text-xs font-bold text-slate-600">{order.productionStatus}</span>
                       </div>
@@ -301,7 +335,6 @@ export default function MPressApp() {
                               taskId: task.id,
                               orderId: order.id,
                               machineId: task.machineId,
-                              operatorId: opUser?.id,
                             })
                           }
                           className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl flex items-center justify-center gap-2 text-sm"
@@ -352,7 +385,6 @@ export default function MPressApp() {
                                 taskId: task.id,
                                 orderId: order.id,
                                 machineId: task.machineId,
-                                operatorId: opUser?.id,
                                 actualQty: Number(actualQtyMap[task.id] ?? order.quantityOrdered),
                                 wasteQty: Number(wasteQtyMap[task.id] ?? 0),
                                 rackCode: rackMap[task.id] ?? 'FG-RAK-01',
@@ -410,7 +442,6 @@ export default function MPressApp() {
                       bahanId: soBahanId,
                       physicalQty: Number(soPhysicalQty),
                       reason: soReason,
-                      userId: opUser?.id,
                     });
                     setSoPhysicalQty('');
                     setSoReason('');
@@ -423,7 +454,6 @@ export default function MPressApp() {
             </section>
           </div>
         )}
-
         {/* ================= ROLE: STAFF FAT ================= */}
         {role === 'FAT' && (
           <div className="space-y-6">
@@ -459,7 +489,7 @@ export default function MPressApp() {
                         </div>
                         <h3 className="font-bold text-slate-900 mt-1">{order.itemName}</h3>
                         <p className="text-xs text-slate-500">
-                          {order.clientName} • Harga Satuan: Rp {Number(order.unitPrice).toLocaleString('id-ID')}
+                          {order.clientName} | Harga Satuan: Rp {Number(order.unitPrice).toLocaleString('id-ID')}
                         </p>
                       </div>
                       {order.billingStatus === 'READY_TO_BILL' && (
@@ -470,7 +500,6 @@ export default function MPressApp() {
                               action: 'CREATE_INVOICE',
                               orderId: order.id,
                               applyPph23,
-                              fatUserId: fatUser?.id,
                             })
                           }
                           className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-lg"
@@ -567,7 +596,7 @@ export default function MPressApp() {
               <div className="p-4 border-b border-slate-100">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <ArrowRightLeft className="w-5 h-5 text-emerald-600" />
-                  Log Integrasi Webhook (Google Sheets WMS ↔ Neon DB)
+                  Log Integrasi Webhook (Google Sheets WMS  Neon DB)
                 </h2>
               </div>
               <div className="divide-y divide-slate-100">
@@ -583,7 +612,7 @@ export default function MPressApp() {
                       >
                         {log.direction}
                       </span>
-                      <span className="font-mono font-bold">{log.wmsPoNumber}</span> — {log.eventType}
+                      <span className="font-mono font-bold">{log.wmsPoNumber}</span> - {log.eventType}
                     </div>
                     <span className="font-mono text-emerald-600 font-bold">HTTP {log.httpCode}</span>
                   </div>

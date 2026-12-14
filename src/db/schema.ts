@@ -10,6 +10,8 @@
   jsonb,
   date,
   pgEnum,
+  index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 // ================= ENUMS =================
@@ -118,7 +120,9 @@ export const masterStandarProduk = pgTable('master_standar_produk', {
   bahanId: uuid('bahan_id').notNull().references(() => masterBahan.id, { onDelete: 'restrict' }),
   qtyPerUnit: numeric('qty_per_unit', { precision: 14, scale: 4 }).notNull(),
   wasteAllowancePct: numeric('waste_allowance_pct', { precision: 5, scale: 2 }).notNull().default('0'),
-});
+}, (t) => [
+  uniqueIndex('master_standar_produk_product_bahan_uidx').on(t.productId, t.bahanId),
+]);
 
 export const masterCustomer = pgTable('master_customer', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -197,7 +201,9 @@ export const wmsOrders = pgTable('wms_orders', {
   productionStatus: productionStatusEnum('production_status').notNull().default('NEW_FROM_WMS'),
   billingStatus: billingStatusEnum('billing_status').notNull().default('UNBILLED'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('wms_orders_production_status_idx').on(t.productionStatus),
+]);
 
 export const inventoryLedger = pgTable('inventory_ledger', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -214,7 +220,12 @@ export const inventoryLedger = pgTable('inventory_ledger', {
   totalValue: numeric('total_value', { precision: 14, scale: 2 }).notNull().default('0'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('inventory_ledger_bahan_idx').on(t.bahanId),
+  index('inventory_ledger_produk_idx').on(t.produkId),
+  index('inventory_ledger_order_idx').on(t.orderId),
+  index('inventory_ledger_created_at_idx').on(t.createdAt),
+]);
 
 export const productionTasks = pgTable('production_tasks', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -231,7 +242,9 @@ export const productionTasks = pgTable('production_tasks', {
   materialsConsumed: jsonb('materials_consumed').default([]),
   issueCategory: varchar('issue_category', { length: 100 }),
   notes: text('notes'),
-});
+}, (t) => [
+  index('production_tasks_order_idx').on(t.orderId),
+]);
 
 export const wipValuations = pgTable('wip_valuations', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -291,7 +304,10 @@ export const jurnalUmum = pgTable('jurnal_umum', {
   credit: numeric('credit', { precision: 14, scale: 2 }).notNull().default('0'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (t) => [
+  index('jurnal_umum_reference_no_idx').on(t.referenceNo),
+  index('jurnal_umum_created_at_idx').on(t.createdAt),
+]);
 
 export const webhookLogs = pgTable('webhook_logs', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -304,3 +320,7 @@ export const webhookLogs = pgTable('webhook_logs', {
   errorMessage: text('error_message'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+
+
+

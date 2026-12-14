@@ -1,6 +1,8 @@
-﻿import { db } from '@/db';
+﻿import { and, eq } from 'drizzle-orm';
+import { db } from '@/db';
 import { coa, jurnalUmum, inventoryLedger, masterBahan, masterProduk } from '@/db/schema';
-import { eq, sql } from 'drizzle-orm';
+
+export type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db;
 
 export interface JournalLineInput {
   accountCode: string;
@@ -9,12 +11,16 @@ export interface JournalLineInput {
   credit?: number;
 }
 
-export async function postAutoJournal(params: {
-  referenceNo: string;
-  sourceModule: 'PURCHASE' | 'PRODUCTION' | 'WIP' | 'SALES' | 'CASH' | 'STOCK_OPNAME';
-  lines: JournalLineInput[];
-  createdBy?: string;
-}) {
+export async function postAutoJournal(
+  tx: DbTx,
+  params: {
+    referenceNo: string;
+    sourceModule: 'PURCHASE' | 'PRODUCTION' | 'WIP' | 'SALES' | 'CASH' | 'STOCK_OPNAME';
+    lines: JournalLineInput[];
+    createdBy?: string;
+    trxDate?: string;
+  },
+) {
   const totalDebit = params.lines.reduce((sum, l) => sum + Number(l.debit || 0), 0);
   const totalCredit = params.lines.reduce((sum, l) => sum + Number(l.credit || 0), 0);
 
@@ -22,11 +28,13 @@ export async function postAutoJournal(params: {
     throw new Error(`Jurnal tidak balance (${params.referenceNo}): Debit=${totalDebit}, Kredit=${totalCredit}`);
   }
 
-  const allCoa = await db.select().from(coa);
+  const allCoa = await tx.select().from(coa);
   const coaMap = new Map(allCoa.map((c) => [c.accountCode, c.id]));
 
-  const journalNo = `JRN-${Date.now()}`;
-  const today = new Date().toISOString().slice(0, 10);
+  const journalNo = `JRN-${Date.now()}-${Math.floor(Math.random() * 1000)
+    .toString()
+    .padStart(3, '0')}`;
+  const trxDate = params.trxDate || new Date().toISOString().slice(0, 10);
 
   const values = params.lines
     .filter((l) => Number(l.debit || 0) > 0 || Number(l.credit || 0) > 0)
@@ -35,7 +43,7 @@ export async function postAutoJournal(params: {
       if (!coaId) throw new Error(`Kode akun COA tidak ditemukan: ${line.accountCode}`);
       return {
         journalNo,
-        trxDate: today,
+        trxDate,
         referenceNo: params.referenceNo,
         sourceModule: params.sourceModule,
         coaId,
@@ -47,50 +55,67 @@ export async function postAutoJournal(params: {
     });
 
   if (values.length > 0) {
-    await db.insert(jurnalUmum).values(values);
+    await tx.insert(jurnalUmum).values(values);
   }
   return journalNo;
 }
 
-export async function recordStockMovement(params: {
-  itemType: 'RAW_MATERIAL' | 'FINISHED_GOOD';
-  bahanId?: string;
-  produkId?: string;
-  orderId?: string;
-  movementType: 'IN_PURCHASE' | 'OUT_PRODUCTION' | 'IN_FINISHED_GOOD' | 'OUT_DELIVERY' | 'ADJUSTMENT_SO';
-  referenceNo: string;
-  qtyIn?: number;
-  qtyOut?: number;
-  unitCost: number;
-  createdBy?: string;
-}) {
+export async function recordStockMovement(
+  tx: DbTx,
+  params: {
+    itemType: 'RAW_MATERIAL' | 'FINISHED_GOOD';
+    bahanId?: string;
+    produkId?: string;
+    orderId?: string;
+    movementType: 'IN_PURCHASE' | 'OUT_PRODUCTION' | 'IN_FINISHED_GOOD' | 'OUT_DELIVERY' | 'ADJUSTMENT_SO';
+    referenceNo: string;
+    qtyIn?: number;
+    qtyOut?: number;
+    unitCost: number;
+    createdBy?: string;
+    allowNegative?: boolean;
+  },
+) {
   const qtyIn = Number(params.qtyIn || 0);
   const qtyOut = Number(params.qtyOut || 0);
+  if (qtyIn < 0 || qtyOut < 0) throw new Error('Qty stok tidak boleh negatif');
+
   let newBalance = 0;
 
   if (params.itemType === 'RAW_MATERIAL' && params.bahanId) {
-    const [item] = await db.select().from(masterBahan).where(eq(masterBahan.id, params.bahanId));
-    if (item) {
-      newBalance = Number(item.currentStock) + qtyIn - qtyOut;
-      await db
-        .update(masterBahan)
-        .set({ currentStock: String(newBalance.toFixed(2)) })
-        .where(eq(masterBahan.id, params.bahanId));
+    const [item] = await tx.select().from(masterBahan).where(eq(masterBahan.id, params.bahanId));
+    if (!item) throw new Error('Bahan baku tidak ditemukan');
+    const current = Number(item.currentStock);
+    if (!params.allowNegative && qtyOut > 0 && current < qtyOut) {
+      throw new Error(
+        `Stok tidak cukup untuk ${item.name}. Tersedia: ${current} ${item.unit}, dibutuhkan: ${qtyOut} ${item.unit}`,
+      );
     }
+    newBalance = current + qtyIn - qtyOut;
+    await tx
+      .update(masterBahan)
+      .set({ currentStock: String(newBalance.toFixed(2)) })
+      .where(eq(masterBahan.id, params.bahanId));
   } else if (params.itemType === 'FINISHED_GOOD' && params.produkId) {
-    const [item] = await db.select().from(masterProduk).where(eq(masterProduk.id, params.produkId));
-    if (item) {
-      newBalance = Number(item.currentStock) + qtyIn - qtyOut;
-      await db
-        .update(masterProduk)
-        .set({ currentStock: String(newBalance.toFixed(2)) })
-        .where(eq(masterProduk.id, params.produkId));
+    const [item] = await tx.select().from(masterProduk).where(eq(masterProduk.id, params.produkId));
+    if (!item) throw new Error('Produk jadi tidak ditemukan');
+    const current = Number(item.currentStock);
+    if (!params.allowNegative && qtyOut > 0 && current < qtyOut) {
+      throw new Error(`Stok barang jadi tidak cukup untuk ${item.name}. Tersedia: ${current}, dibutuhkan: ${qtyOut}`);
     }
+    newBalance = current + qtyIn - qtyOut;
+    await tx
+      .update(masterProduk)
+      .set({ currentStock: String(newBalance.toFixed(2)) })
+      .where(eq(masterProduk.id, params.produkId));
+  } else {
+    throw new Error('Target stok tidak valid (bahanId/produkId wajib sesuai itemType)');
   }
 
-  const totalValue = Math.abs(qtyIn - qtyOut) * params.unitCost;
+  const movementQty = qtyIn > 0 ? qtyIn : qtyOut;
+  const totalValue = movementQty * params.unitCost;
 
-  await db.insert(inventoryLedger).values({
+  await tx.insert(inventoryLedger).values({
     itemType: params.itemType,
     bahanId: params.bahanId,
     produkId: params.produkId,
