@@ -111,9 +111,14 @@ export const masterProduk = pgTable('master_produk', {
   id: uuid('id').defaultRandom().primaryKey(),
   productCode: varchar('product_code', { length: 50 }).notNull().unique(),
   name: varchar('name', { length: 150 }).notNull(),
+  category: varchar('category', { length: 100 }),
   defaultSpecs: jsonb('default_specs').default({}),
   unit: varchar('unit', { length: 30 }).notNull(),
   baseSellingPrice: numeric('base_selling_price', { precision: 14, scale: 2 }).notNull().default('0'),
+  minStockThreshold: numeric('min_stock_threshold', { precision: 14, scale: 2 }).notNull().default('0'),
+  standardCost: numeric('standard_cost', { precision: 14, scale: 2 }).notNull().default('0'),
+  notes: text('notes'),
+  isActive: boolean('is_active').notNull().default(true),
   currentStock: numeric('current_stock', { precision: 14, scale: 2 }).notNull().default('0'),
 });
 

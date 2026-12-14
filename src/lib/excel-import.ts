@@ -15,8 +15,8 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
   },
   produk: {
     label: 'Master Produk',
-    columns: ['Kode Produk', 'Nama Produk', 'Satuan', 'Harga Jual', 'Stok Saat Ini', 'Material', 'Ukuran', 'Warna', 'Finishing'],
-    sample: { 'Kode Produk':'PRD-BRO-A4', 'Nama Produk':'Brosur A4 Art Carton', 'Satuan':'pcs', 'Harga Jual':2500, 'Stok Saat Ini':0, 'Material':'Art Carton 260', 'Ukuran':'A4', 'Warna':'4/0', 'Finishing':'Laminasi Doff' },
+    columns: ['Kode Produk', 'Nama Produk', 'Kategori', 'Satuan', 'Harga Jual Standar', 'Stok Minimum', 'Status', 'Keterangan', 'HPP Standar', 'Stok Saat Ini'],
+    sample: { 'Kode Produk':'MML-1', 'Nama Produk':'Modul Membaca Level 1', 'Kategori':'Modul', 'Satuan':'Pcs', 'Harga Jual Standar':5300, 'Stok Minimum':0, 'Status':'Aktif', 'Keterangan':'Produk', 'HPP Standar':0, 'Stok Saat Ini':0 },
   },
   bom: {
     label: 'Resep BOM',
@@ -100,7 +100,8 @@ const HEADER_ALIASES: Record<string, string> = {
   keterangan: 'description', catatan: 'notes',
   status: 'status',
   kode_produk: 'product_code', nama_produk: 'name',
-  harga_jual: 'base_selling_price', harga_jual_dasar: 'base_selling_price',
+  harga_jual: 'base_selling_price', harga_jual_dasar: 'base_selling_price', harga_jual_standar: 'base_selling_price',
+  hpp_standar: 'standard_cost', hpp: 'standard_cost',
   bahan: 'material', ukuran: 'size', warna: 'color',
   qty_per_unit_bom: 'qty_per_unit', allowance_waste_persen: 'waste_allowance_pct', waste_persen: 'waste_allowance_pct',
   kode_mesin: 'machine_code', nama_mesin: 'name', status_mesin: 'status',

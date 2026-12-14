@@ -850,17 +850,17 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'ADMIN_CREATE_PRODUK') {
       needAdmin();
-      const { productCode,name,unit,baseSellingPrice,defaultSpecs,currentStock } = body;
+      const { productCode,name,category,unit,baseSellingPrice,minStockThreshold,standardCost,notes,isActive,defaultSpecs,currentStock } = body;
       if(!productCode||!name||!unit) return badRequest('productCode,name,unit wajib diisi');
-      const result = await db.transaction(async (tx)=>{ const [p]=await tx.insert(masterProduk).values({ productCode,name,unit,baseSellingPrice:String(Number(baseSellingPrice||0)), defaultSpecs: defaultSpecs||{}, currentStock:String(Number(currentStock||0)) }).returning(); return p; });
+      const result = await db.transaction(async (tx)=>{ const [p]=await tx.insert(masterProduk).values({ productCode,name,category: category||null,unit,baseSellingPrice:String(Number(baseSellingPrice||0)), minStockThreshold:String(Number(minStockThreshold||0)), standardCost:String(Number(standardCost||0)), notes: notes||null, isActive: typeof isActive==='boolean'?isActive:true, defaultSpecs: defaultSpecs||{}, currentStock:String(Number(currentStock||0)) }).returning(); return p; });
       return NextResponse.json({success:true, produk:result});
     }
     if (action === 'ADMIN_UPDATE_PRODUK') {
       needAdmin();
-      const { produkId,productCode,name,unit,baseSellingPrice,defaultSpecs,currentStock } = body;
+      const { produkId,productCode,name,category,unit,baseSellingPrice,minStockThreshold,standardCost,notes,isActive,defaultSpecs,currentStock } = body;
       if(!produkId) return badRequest('produkId wajib diisi');
       const result = await db.transaction(async (tx)=>{ const [p]=await tx.select().from(masterProduk).where(eq(masterProduk.id,produkId)); if(!p) throw new Error('Produk tidak ditemukan');
-        await tx.update(masterProduk).set({ productCode:productCode??p.productCode,name:name??p.name,unit:unit??p.unit,baseSellingPrice:baseSellingPrice!=null?String(Number(baseSellingPrice)):p.baseSellingPrice, defaultSpecs: defaultSpecs ?? p.defaultSpecs, currentStock: currentStock!=null?String(Number(currentStock)):p.currentStock }).where(eq(masterProduk.id,produkId)); return {ok:true}; });
+        await tx.update(masterProduk).set({ productCode:productCode??p.productCode,name:name??p.name,category:category ?? (p as any).category ?? null,unit:unit??p.unit,baseSellingPrice:baseSellingPrice!=null?String(Number(baseSellingPrice)):p.baseSellingPrice,minStockThreshold:minStockThreshold!=null?String(Number(minStockThreshold)):(p as any).minStockThreshold,standardCost:standardCost!=null?String(Number(standardCost)):(p as any).standardCost,notes:notes ?? (p as any).notes ?? null,isActive: typeof isActive==='boolean'?isActive:((p as any).isActive ?? true), defaultSpecs: defaultSpecs ?? p.defaultSpecs, currentStock: currentStock!=null?String(Number(currentStock)):p.currentStock }).where(eq(masterProduk.id,produkId)); return {ok:true}; });
       return NextResponse.json({success:true,...result});
     }
     if (action === 'ADMIN_DELETE_PRODUK') {
@@ -1192,20 +1192,24 @@ export async function POST(req: NextRequest) {
             }
           } else if (entity === 'produk') {
             const code = normStr(r.product_code); const name = normStr(r.name); const unit = normStr(r.unit);
+            const category = normStr(r.category) || null;
             const price = normNum(r.base_selling_price); const stock = normNum(r.current_stock);
+            const minStock = normNum(r.min_stock_threshold); const standardCost = normNum(r.standard_cost);
+            const notes = normStr(r.notes || r.description || r.keterangan) || null;
+            const isActive = normBool(r.is_active ?? r.status ?? r.aktif, true);
             const specs = { material: normStr(r.material), size: normStr(r.size), color: normStr(r.color), finishing: normStr(r.finishing) };
-            if (!code) { preview.push(err(rowNum,code,'product_code wajib diisi')); continue; }
-            const key='prd:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat product_code di file import')); continue; } seen.add(key);
-            if ([price,stock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,code,'base_selling_price/current_stock harus angka')); continue; }
-            if ((price??0) < 0 || (stock??0) < 0) { preview.push(err(rowNum,code,'Nilai angka tidak boleh negatif')); continue; }
+            if (!code) { preview.push(err(rowNum,code,'kode_produk/product_code wajib diisi')); continue; }
+            const key='prd:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat kode_produk di file import')); continue; } seen.add(key);
+            if ([price,stock,minStock,standardCost].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,code,'harga_jual/stok_minimum/hpp_standar/stok_saat_ini harus angka')); continue; }
+            if ((price??0) < 0 || (stock??0) < 0 || (minStock??0) < 0 || (standardCost??0) < 0) { preview.push(err(rowNum,code,'Nilai angka tidak boleh negatif')); continue; }
             const existing = byProduct.get(code.toLowerCase());
             if (!existing) {
-              if (!name || !unit) { preview.push(err(rowNum,code,'Produk baru wajib isi name,unit')); continue; }
-              preview.push(ok(rowNum,code,'INSERT','Produk baru akan dibuat', { product_code:code,name,unit,base_selling_price:price??0,current_stock:stock??0,specs }));
+              if (!name || !unit) { preview.push(err(rowNum,code,'Produk baru wajib isi nama_produk dan satuan')); continue; }
+              preview.push(ok(rowNum,code,'INSERT','Produk baru akan dibuat', { product_code:code,name,category,unit,base_selling_price:price??0,min_stock_threshold:minStock??0,standard_cost:standardCost??0,notes,is_active:isActive==null?true:!!isActive,current_stock:stock??0,specs }));
             } else {
               const newStock = stock==null ? null : Number(stock);
               const diff = newStock==null ? 0 : (newStock - Number(existing.currentStock));
-              preview.push(ok(rowNum,code,'UPDATE','Produk existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ')') : ''), { product_code:code,name:name||existing.name,unit:unit||existing.unit,base_selling_price:price??Number(existing.baseSellingPrice),current_stock:newStock,specs,stockDiff:diff }));
+              preview.push(ok(rowNum,code,'UPDATE','Produk existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ')') : ''), { product_code:code,name:name||existing.name,category:category ?? (existing as any).category ?? null,unit:unit||existing.unit,base_selling_price:price??Number(existing.baseSellingPrice),min_stock_threshold:minStock??Number((existing as any).minStockThreshold||0),standard_cost:standardCost??Number((existing as any).standardCost||0),notes:notes ?? (existing as any).notes ?? null,is_active:isActive==null?((existing as any).isActive ?? true):!!isActive,current_stock:newStock,specs,stockDiff:diff }));
             }
           } else if (entity === 'bom') {
             const pcode = normStr(r.product_code); const scode = normStr(r.sku_code);
@@ -1377,19 +1381,19 @@ export async function POST(req: NextRequest) {
             const mergedSpecs = { ...((existing?.defaultSpecs as any) || {}) };
             for (const k of ['material','size','color','finishing']) { const val = normStr((n.specs||{})[k]); if (val) mergedSpecs[k] = val; else if (mergedSpecs[k] == null) mergedSpecs[k] = ''; }
             if (!existing) {
-              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)) }).returning();
+              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, category:n.category||null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), minStockThreshold:String(Number(n.min_stock_threshold||0)), standardCost:String(Number(n.standard_cost||0)), notes:n.notes||null, isActive: typeof n.is_active==='boolean'?n.is_active:true, defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)) }).returning();
               const initQty = Number(n.current_stock||0);
               if (initQty > 0) {
-                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:p.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+p.productCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(Number(n.base_selling_price||0).toFixed(2)), totalValue:String((initQty*Number(n.base_selling_price||0)).toFixed(2)), createdBy: session.id });
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:p.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+p.productCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(Number(n.standard_cost || n.base_selling_price||0).toFixed(2)), totalValue:String((initQty*Number(n.standard_cost || n.base_selling_price||0)).toFixed(2)), createdBy: session.id });
               }
               inserted++;
             } else {
-              const patch:any = { productCode:n.product_code, name:n.name, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price ?? existing.baseSellingPrice)), defaultSpecs: mergedSpecs };
+              const patch:any = { productCode:n.product_code, name:n.name, category:n.category ?? (existing as any).category ?? null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price ?? existing.baseSellingPrice)), minStockThreshold:String(Number(n.min_stock_threshold ?? (existing as any).minStockThreshold ?? 0)), standardCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? 0)), notes:n.notes ?? (existing as any).notes ?? null, isActive: typeof n.is_active==='boolean'?n.is_active:((existing as any).isActive ?? true), defaultSpecs: mergedSpecs };
               const newStock = n.current_stock==null ? null : Number(n.current_stock);
               if (newStock != null && Number(newStock) !== Number(existing.currentStock)) {
                 const diff = newStock - Number(existing.currentStock);
                 patch.currentStock = String(newStock.toFixed(2));
-                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', referenceNo:'IMPORT-ADJ-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(newStock.toFixed(2)), unitCost:String(Number(n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diff)*Number(n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', referenceNo:'IMPORT-ADJ-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(newStock.toFixed(2)), unitCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diff)*Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
               }
               await tx.update(masterProduk).set(patch).where(eq(masterProduk.id, existing.id));
               updated++;
