@@ -798,10 +798,10 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'ADMIN_CREATE_BAHAN') {
       needAdmin();
-      const { skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost, initialStock } = body;
+      const { skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost, initialStock, notes, isActive } = body;
       if (!skuCode || !name || !category || !unit) return badRequest('skuCode,name,category,unit wajib diisi');
       const result = await db.transaction(async (tx) => {
-        const [b] = await tx.insert(masterBahan).values({ skuCode, name, category, unit, rackLocation: rackLocation || null, minStockThreshold: String(Number(minStockThreshold||0)), movingAvgCost: String(Number(movingAvgCost||0)), currentStock: String(Number(initialStock||0)) }).returning();
+        const [b] = await tx.insert(masterBahan).values({ skuCode, name, category, unit, rackLocation: rackLocation || null, minStockThreshold: String(Number(minStockThreshold||0)), movingAvgCost: String(Number(movingAvgCost||0)), currentStock: String(Number(initialStock||0)), notes: notes || null, isActive: typeof isActive === 'boolean' ? isActive : true }).returning();
         const initQty = Number(initialStock||0); const initCost = Number(movingAvgCost||0);
         if (initQty > 0) {
           await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:b.id, movementType:'SALDO_AWAL', referenceNo:"INIT-" + b.skuCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(initCost.toFixed(2)), totalValue:String((initQty*initCost).toFixed(2)), createdBy: session.id });
@@ -812,11 +812,11 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'ADMIN_UPDATE_BAHAN') {
       needAdmin();
-      const { bahanId, skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost } = body;
+      const { bahanId, skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost, notes, isActive } = body;
       if (!bahanId) return badRequest('bahanId wajib diisi');
       const result = await db.transaction(async (tx) => {
         const [b] = await tx.select().from(masterBahan).where(eq(masterBahan.id,bahanId)); if(!b) throw new Error('Bahan tidak ditemukan');
-        await tx.update(masterBahan).set({ skuCode: skuCode ?? b.skuCode, name: name ?? b.name, category: category ?? b.category, unit: unit ?? b.unit, rackLocation: rackLocation ?? b.rackLocation, minStockThreshold: minStockThreshold!=null?String(Number(minStockThreshold)):b.minStockThreshold, movingAvgCost: movingAvgCost!=null?String(Number(movingAvgCost)):b.movingAvgCost }).where(eq(masterBahan.id,bahanId));
+        await tx.update(masterBahan).set({ skuCode: skuCode ?? b.skuCode, name: name ?? b.name, category: category ?? b.category, unit: unit ?? b.unit, rackLocation: rackLocation ?? b.rackLocation, minStockThreshold: minStockThreshold!=null?String(Number(minStockThreshold)):b.minStockThreshold, movingAvgCost: movingAvgCost!=null?String(Number(movingAvgCost)):b.movingAvgCost, notes: notes ?? (b as any).notes ?? null, isActive: typeof isActive === 'boolean' ? isActive : ((b as any).isActive ?? true) }).where(eq(masterBahan.id,bahanId));
         return {ok:true};
       });
       return NextResponse.json({ success:true, ...result });
@@ -1078,7 +1078,21 @@ export async function POST(req: NextRequest) {
         if (['false','0','tidak','no','n','nonaktif','non aktif','inactive'].includes(t)) return false;
         return def;
       };
-      const normNum = (v:any) => { const t = String(v ?? '').trim().replace(/,/g,''); if (t==='') return null; const n = Number(t); return Number.isFinite(n) ? n : NaN; };
+      const normNum = (v:any) => {
+        let t = String(v ?? '').trim();
+        if (t === '') return null;
+        t = t.replace(/\s+/g,'').replace(/^Rp\.?/i,'');
+        // Indonesian thousands: 437.000 or 1.234.567
+        if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g,'');
+        // Indonesian thousands + decimal comma: 1.234.567,89
+        else if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(t)) t = t.replace(/\./g,'').replace(',', '.');
+        // decimal comma: 123,45
+        else if (/^-?\d+,\d+$/.test(t)) t = t.replace(',', '.');
+        // fallback remove grouping commas
+        else t = t.replace(/,/g,'');
+        const n = Number(t);
+        return Number.isFinite(n) ? n : NaN;
+      };
       const normInt = (v:any) => { const n = normNum(v); if (n===null) return null; if (!Number.isFinite(n)) return NaN; return Math.trunc(n as number); };
       const normStr = (v:any) => String(v ?? '').trim();
       const normDate = (v:any) => {
@@ -1143,24 +1157,38 @@ export async function POST(req: NextRequest) {
           } else if (entity === 'bahan') {
             const sku = normStr(r.sku_code);
             const name = normStr(r.name);
-            const category = normStr(r.category).toUpperCase();
+            let category = normStr(r.category).toUpperCase();
             const unit = normStr(r.unit);
             const rack = normStr(r.rack_location) || null;
+            const notes = normStr(r.notes || r.description || r.keterangan) || null;
+            const isActive = normBool(r.is_active ?? r.status ?? r.aktif, true);
             const minStock = normNum(r.min_stock_threshold); const avg = normNum(r.moving_avg_cost); const stock = normNum(r.current_stock);
-            if (!sku) { preview.push(err(rowNum, sku, 'sku_code wajib diisi')); continue; }
-            const key='sku:'+sku.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,sku,'Duplikat sku_code di file import')); continue; } seen.add(key);
-            if ([minStock,avg,stock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,sku,'min_stock_threshold/moving_avg_cost/current_stock harus angka')); continue; }
+            if (!sku) { preview.push(err(rowNum, sku, 'kode_bahan/sku_code wajib diisi')); continue; }
+            const key='sku:'+sku.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,sku,'Duplikat kode_bahan di file import')); continue; } seen.add(key);
+            if ([minStock,avg,stock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,sku,'stok_minimum/harga_beli/stok_saat_ini harus angka')); continue; }
             if ((minStock??0) < 0 || (avg??0) < 0 || (stock??0) < 0) { preview.push(err(rowNum,sku,'Nilai angka tidak boleh negatif')); continue; }
+            // auto-detect category when empty
+            if (!category) {
+              const nm = name.toLowerCase();
+              if (/(kertas|hvs|ncr|samson|art carton|karton|ivory|duplek|bc|bondek|folio|bookpaper)/i.test(nm)) category = 'PAPER';
+              else if (/(tinta|ink|toner)/i.test(nm)) category = 'INK';
+              else if (/(plat|plate|ctp)/i.test(nm)) category = 'PLATE';
+              else if (/(laminasi|lamination|laminating|doff|glossy)/i.test(nm)) category = 'LAMINATION';
+              else category = 'CONSUMABLE';
+            } else {
+              const catMap: Record<string,string> = { PAPER:'PAPER', KERTAS:'PAPER', INK:'INK', TINTA:'INK', PLATE:'PLATE', PLAT:'PLATE', LAMINATION:'LAMINATION', LAMINASI:'LAMINATION', CONSUMABLE:'CONSUMABLE', 'BAHAN BAKU':'CONSUMABLE', CONSUMEABLE:'CONSUMABLE' };
+              category = catMap[category] || category;
+            }
             const existing = bySku.get(sku.toLowerCase());
             if (!existing) {
-              if (!name || !category || !unit) { preview.push(err(rowNum,sku,'Bahan baru wajib isi name,category,unit')); continue; }
-              if (!['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category tidak valid')); continue; }
-              preview.push(ok(rowNum,sku,'INSERT','Bahan baru akan dibuat', { sku_code:sku,name,category,unit,rack_location:rack,min_stock_threshold:minStock??0,moving_avg_cost:avg??0,current_stock:stock??0 }));
+              if (!name || !unit) { preview.push(err(rowNum,sku,'Bahan baru wajib isi nama_bahan dan satuan')); continue; }
+              if (!['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category/kategori tidak valid')); continue; }
+              preview.push(ok(rowNum,sku,'INSERT','Bahan baru akan dibuat', { sku_code:sku,name,category,unit,rack_location:rack,min_stock_threshold:minStock??0,moving_avg_cost:avg??0,current_stock:stock??0, notes, is_active: isActive==null?true:!!isActive }));
             } else {
-              if (category && !['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category tidak valid')); continue; }
+              if (category && !['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category/kategori tidak valid')); continue; }
               const newStock = stock==null ? null : Number(stock);
               const diff = newStock==null ? 0 : (newStock - Number(existing.currentStock));
-              preview.push(ok(rowNum,sku,'UPDATE','Bahan existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ', adjustment)') : ''), { sku_code:sku,name:name||existing.name,category:category||existing.category,unit:unit||existing.unit,rack_location:rack ?? existing.rackLocation,min_stock_threshold:minStock??Number(existing.minStockThreshold),moving_avg_cost:avg??Number(existing.movingAvgCost),current_stock:newStock, stockDiff: diff }));
+              preview.push(ok(rowNum,sku,'UPDATE','Bahan existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ', adjustment)') : ''), { sku_code:sku,name:name||existing.name,category:category||existing.category,unit:unit||existing.unit,rack_location:rack ?? existing.rackLocation,min_stock_threshold:minStock??Number(existing.minStockThreshold),moving_avg_cost:avg??Number(existing.movingAvgCost),current_stock:newStock, notes: notes ?? (existing as any).notes ?? null, is_active: isActive==null?((existing as any).isActive ?? true):!!isActive, stockDiff: diff }));
             }
           } else if (entity === 'produk') {
             const code = normStr(r.product_code); const name = normStr(r.name); const unit = normStr(r.unit);
@@ -1326,14 +1354,14 @@ export async function POST(req: NextRequest) {
           } else if (entity === 'bahan') {
             const existing = bySku.get(String(n.sku_code).toLowerCase());
             if (!existing) {
-              const [b] = await tx.insert(masterBahan).values({ skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location||null, minStockThreshold:String(Number(n.min_stock_threshold||0)), movingAvgCost:String(Number(n.moving_avg_cost||0)), currentStock:String(Number(n.current_stock||0)) }).returning();
+              const [b] = await tx.insert(masterBahan).values({ skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location||null, minStockThreshold:String(Number(n.min_stock_threshold||0)), movingAvgCost:String(Number(n.moving_avg_cost||0)), currentStock:String(Number(n.current_stock||0)), notes: n.notes || null, isActive: typeof n.is_active==='boolean' ? n.is_active : true }).returning();
               const initQty = Number(n.current_stock||0); const initCost = Number(n.moving_avg_cost||0);
               if (initQty > 0) {
                 await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:b.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+b.skuCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(initCost.toFixed(2)), totalValue:String((initQty*initCost).toFixed(2)), createdBy: session.id });
               }
               inserted++;
             } else {
-              const patch:any = { skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location ?? existing.rackLocation, minStockThreshold:String(Number(n.min_stock_threshold ?? existing.minStockThreshold)), movingAvgCost:String(Number(n.moving_avg_cost ?? existing.movingAvgCost)) };
+              const patch:any = { skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location ?? existing.rackLocation, minStockThreshold:String(Number(n.min_stock_threshold ?? existing.minStockThreshold)), movingAvgCost:String(Number(n.moving_avg_cost ?? existing.movingAvgCost)), notes: n.notes ?? (existing as any).notes ?? null, isActive: typeof n.is_active==='boolean' ? n.is_active : ((existing as any).isActive ?? true) };
               const newStock = n.current_stock==null ? null : Number(n.current_stock);
               if (newStock != null && Number(newStock) !== Number(existing.currentStock)) {
                 const diff = newStock - Number(existing.currentStock);

@@ -103,6 +103,8 @@ export const masterBahan = pgTable('master_bahan', {
   minStockThreshold: numeric('min_stock_threshold', { precision: 14, scale: 2 }).notNull().default('0'),
   movingAvgCost: numeric('moving_avg_cost', { precision: 14, scale: 2 }).notNull().default('0'),
   currentStock: numeric('current_stock', { precision: 14, scale: 2 }).notNull().default('0'),
+  notes: text('notes'),
+  isActive: boolean('is_active').notNull().default(true),
 });
 
 export const masterProduk = pgTable('master_produk', {

@@ -10,8 +10,8 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
   },
   bahan: {
     label: 'Master Bahan Baku',
-    columns: ['Kode Bahan', 'Nama Bahan', 'Kategori', 'Satuan', 'Lokasi Rak', 'Stok Minimum', 'HPP Rata-rata', 'Stok Saat Ini'],
-    sample: { 'Kode Bahan':'KRT-ART-260', 'Nama Bahan':'Art Carton 260 gsm', 'Kategori':'PAPER', 'Satuan':'lembar', 'Lokasi Rak':'RM-RAK-A1', 'Stok Minimum':500, 'HPP Rata-rata':3200, 'Stok Saat Ini':1000 },
+    columns: ['Kode Bahan', 'Nama Bahan', 'Satuan', 'Harga Beli', 'Status', 'Keterangan', 'Kategori', 'Lokasi Rak', 'Stok Minimum', 'Stok Saat Ini'],
+    sample: { 'Kode Bahan':'BB-1', 'Nama Bahan':'Kertas HVS 80gram (65x90cm)', 'Satuan':'Rim', 'Harga Beli':437000, 'Status':'Aktif', 'Keterangan':'Bahan Baku Utama', 'Kategori':'PAPER', 'Lokasi Rak':'RM-RAK-A1', 'Stok Minimum':10, 'Stok Saat Ini':0 },
   },
   produk: {
     label: 'Master Produk',
@@ -95,8 +95,10 @@ const HEADER_ALIASES: Record<string, string> = {
   kategori: 'category', satuan: 'unit',
   lokasi_rak: 'rack_location', rak: 'rack_location',
   stok_minimum: 'min_stock_threshold', min_stok: 'min_stock_threshold',
-  harga_pokok: 'moving_avg_cost', hpp_rata_rata: 'moving_avg_cost',
+  harga_pokok: 'moving_avg_cost', hpp_rata_rata: 'moving_avg_cost', harga_beli: 'moving_avg_cost',
   stok_saat_ini: 'current_stock', stok: 'current_stock', stok_awal: 'current_stock',
+  keterangan: 'description', catatan: 'notes',
+  status: 'status',
   kode_produk: 'product_code', nama_produk: 'name',
   harga_jual: 'base_selling_price', harga_jual_dasar: 'base_selling_price',
   bahan: 'material', ukuran: 'size', warna: 'color',
@@ -114,7 +116,7 @@ const HEADER_ALIASES: Record<string, string> = {
   harga_satuan: 'unit_price', tenggat: 'deadline', tanggal_deadline: 'deadline',
   no_referensi: 'reference_no', nomor_referensi: 'reference_no', referensi: 'reference_no',
   tanggal: 'tanggal', tgl: 'tanggal', date: 'tanggal',
-  keterangan: 'description', deskripsi: 'description',
+  deskripsi: 'description',
   debit: 'debit',
   kredit: 'credit', credit: 'credit',
 };
