@@ -13,8 +13,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "M-PRESS | MODULLAND",
-  description: "Modulland Production, Inventory & Financial Execution System",
+  title: "M-PRESS — MODDULAND",
+  description: "Modduland Production, Inventory & Financial Execution System",
+  icons: {
+    icon: "/logo-modduland.png",
+    shortcut: "/logo-modduland.png",
+    apple: "/logo-modduland.png",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -27,3 +32,5 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     </html>
   );
 }
+
+

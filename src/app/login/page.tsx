@@ -2,7 +2,8 @@
 
 import { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Printer, LogIn } from 'lucide-react';
+import { LogIn } from 'lucide-react';
+import BrandLogo from '@/components/BrandLogo';
 
 const DEMO_USERS = [
   { label: 'Admin', email: 'admin@modulland.id', password: 'admin123', role: 'ADMIN' },
@@ -45,11 +46,9 @@ function LoginInner() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-xl p-6 space-y-5">
         <div className="flex items-center gap-3">
-          <div className="bg-emerald-500 p-2.5 rounded-xl text-slate-950">
-            <Printer className="w-6 h-6" />
-          </div>
+          <BrandLogo className="w-11 h-11" iconClassName="w-6 h-6" />
           <div>
-            <h1 className="text-xl font-bold leading-none">M-PRESS <span className="text-emerald-400 text-sm font-medium">MODULLAND</span></h1>
+            <h1 className="text-xl font-bold leading-none">M-PRESS <span className="text-emerald-400 text-sm font-medium">MODDULAND</span></h1>
             <p className="text-xs text-slate-400 mt-1">Login Sistem Produksi, Inventori & Keuangan</p>
           </div>
         </div>
@@ -115,3 +114,6 @@ export default function LoginPage() {
     </Suspense>
   );
 }
+
+
+

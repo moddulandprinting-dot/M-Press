@@ -64,6 +64,14 @@ export function canAccess(role: SessionUser['role'], action: string) {
     FINISH_TO_RACK: ['OPERATOR', 'ADMIN', 'HOD'],
     CREATE_INVOICE: ['FAT', 'ADMIN'],
     SUBMIT_STOCK_OPNAME: ['OPERATOR', 'HOD', 'ADMIN'],
+    HOLD_PRODUCTION: ['HOD', 'ADMIN', 'OPERATOR'],
+    RESUME_PRODUCTION: ['HOD', 'ADMIN'],
+    DELIVER_ORDER: ['HOD', 'ADMIN'],
+    CREATE_SO_SESSION: ['HOD', 'ADMIN', 'OPERATOR'],
+    APPROVE_SO: ['HOD', 'ADMIN'],
+    UPDATE_MACHINE_STATUS: ['HOD', 'ADMIN', 'OPERATOR'],
+    PURCHASE_MATERIAL: ['FAT', 'ADMIN'],
+    PAY_INVOICE: ['FAT', 'ADMIN'],
   };
   const allowed = map[action];
   if (!allowed) return false;
