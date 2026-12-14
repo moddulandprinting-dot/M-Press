@@ -1,42 +1,42 @@
 ﻿import * as XLSX from 'xlsx';
 
-export type ImportEntity = 'users'|'bahan'|'produk'|'bom'|'machines'|'customers'|'suppliers'|'coa'|'wms_orders';
+export type ImportEntity = 'users'|'bahan'|'produk'|'bom'|'machines'|'customers'|'suppliers'|'coa'|'wms_orders'|'jurnal_saldo_awal';
 
 export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: string[]; sample: Record<string, any> }> = {
   users: {
     label: 'Manajemen User',
-    columns: ['name','email','password','role','is_active'],
-    sample: { name:'Operator Baru', email:'operator.baru@modulland.id', password:'Operator123!', role:'OPERATOR', is_active:'TRUE' },
+    columns: ['Nama', 'Email', 'Password', 'Peran', 'Aktif'],
+    sample: { 'Nama':'Operator Baru', 'Email':'operator.baru@modulland.id', 'Password':'Operator123!', 'Peran':'OPERATOR', 'Aktif':'TRUE' },
   },
   bahan: {
     label: 'Master Bahan Baku',
-    columns: ['sku_code','name','category','unit','rack_location','min_stock_threshold','moving_avg_cost','current_stock'],
-    sample: { sku_code:'KRT-ART-260', name:'Art Carton 260 gsm', category:'PAPER', unit:'lembar', rack_location:'RM-RAK-A1', min_stock_threshold:500, moving_avg_cost:3200, current_stock:1000 },
+    columns: ['Kode Bahan', 'Nama Bahan', 'Kategori', 'Satuan', 'Lokasi Rak', 'Stok Minimum', 'HPP Rata-rata', 'Stok Saat Ini'],
+    sample: { 'Kode Bahan':'KRT-ART-260', 'Nama Bahan':'Art Carton 260 gsm', 'Kategori':'PAPER', 'Satuan':'lembar', 'Lokasi Rak':'RM-RAK-A1', 'Stok Minimum':500, 'HPP Rata-rata':3200, 'Stok Saat Ini':1000 },
   },
   produk: {
     label: 'Master Produk',
-    columns: ['product_code','name','unit','base_selling_price','current_stock','material','size','color','finishing'],
-    sample: { product_code:'PRD-BRO-A4', name:'Brosur A4 Art Carton', unit:'pcs', base_selling_price:2500, current_stock:0, material:'Art Carton 260', size:'A4', color:'4/0', finishing:'Laminasi Doff' },
+    columns: ['Kode Produk', 'Nama Produk', 'Satuan', 'Harga Jual', 'Stok Saat Ini', 'Material', 'Ukuran', 'Warna', 'Finishing'],
+    sample: { 'Kode Produk':'PRD-BRO-A4', 'Nama Produk':'Brosur A4 Art Carton', 'Satuan':'pcs', 'Harga Jual':2500, 'Stok Saat Ini':0, 'Material':'Art Carton 260', 'Ukuran':'A4', 'Warna':'4/0', 'Finishing':'Laminasi Doff' },
   },
   bom: {
     label: 'Resep BOM',
-    columns: ['product_code','sku_code','qty_per_unit','waste_allowance_pct'],
-    sample: { product_code:'PRD-BRO-A4', sku_code:'KRT-ART-260', qty_per_unit:2, waste_allowance_pct:5 },
+    columns: ['Kode Produk', 'Kode Bahan', 'Qty per Unit', 'Waste Persen'],
+    sample: { 'Kode Produk':'PRD-BRO-A4', 'Kode Bahan':'KRT-ART-260', 'Qty per Unit':2, 'Waste Persen':5 },
   },
   machines: {
     label: 'Master Mesin',
-    columns: ['machine_code','name','category','status'],
-    sample: { machine_code:'MCH-OFF-01', name:'Mesin Offset SM74', category:'OFFSET', status:'IDLE' },
+    columns: ['Kode Mesin', 'Nama Mesin', 'Kategori', 'Status'],
+    sample: { 'Kode Mesin':'MCH-OFF-01', 'Nama Mesin':'Mesin Offset SM74', 'Kategori':'OFFSET', 'Status':'IDLE' },
   },
   customers: {
     label: 'Master Customer',
-    columns: ['customer_code','name','npwp','address','payment_terms_days','is_wms_entity'],
-    sample: { customer_code:'CUST-WMS', name:'PT WMS Sejahtera', npwp:'01.234.567.8-901.000', address:'Jl. Industri No. 1', payment_terms_days:30, is_wms_entity:'TRUE' },
+    columns: ['Kode Customer', 'Nama Customer', 'NPWP', 'Alamat', 'Termin Hari', 'Entitas WMS'],
+    sample: { 'Kode Customer':'CUST-WMS', 'Nama Customer':'PT WMS Sejahtera', 'NPWP':'01.234.567.8-901.000', 'Alamat':'Jl. Industri No. 1', 'Termin Hari':30, 'Entitas WMS':'TRUE' },
   },
   suppliers: {
     label: 'Master Supplier',
-    columns: ['supplier_code','name','npwp','phone','payment_terms_days'],
-    sample: { supplier_code:'SUP-001', name:'PT Kertas Jaya', npwp:'', phone:'08123456789', payment_terms_days:30 },
+    columns: ['Kode Supplier', 'Nama Supplier', 'NPWP', 'Telepon', 'Termin Hari'],
+    sample: { 'Kode Supplier':'SUP-001', 'Nama Supplier':'PT Kertas Jaya', 'NPWP':'', 'Telepon':'08123456789', 'Termin Hari':30 },
   },
   coa: {
     label: 'Master COA',
@@ -45,8 +45,13 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
   },
   wms_orders: {
     label: 'Order WMS Massal',
-    columns: ['wms_po_number','client_name','product_code','item_name','quantity_ordered','unit','unit_price','deadline'],
-    sample: { wms_po_number:'PO-WMS-2026-001', client_name:'PT WMS Sejahtera', product_code:'PRD-BRO-A4', item_name:'Brosur A4 260gsm', quantity_ordered:1000, unit:'pcs', unit_price:2500, deadline:'2026-12-31' },
+    columns: ['No PO WMS', 'Nama Klien', 'Kode Produk', 'Nama Item', 'Qty Order', 'Satuan', 'Harga Satuan', 'Deadline'],
+    sample: { 'No PO WMS':'PO-WMS-2026-001', 'Nama Klien':'PT WMS Sejahtera', 'Kode Produk':'PRD-BRO-A4', 'Nama Item':'Brosur A4 260gsm', 'Qty Order':1000, 'Satuan':'pcs', 'Harga Satuan':2500, 'Deadline':'2026-12-31' },
+  },
+  jurnal_saldo_awal: {
+    label: 'Jurnal / Saldo Awal',
+    columns: ['No Referensi', 'Tanggal', 'Kode Akun', 'Keterangan', 'Debit', 'Kredit'],
+    sample: { 'No Referensi':'SA-2026-001', 'Tanggal':'2026-01-01', 'Kode Akun':'1-101', 'Keterangan':'Saldo awal kas', 'Debit':10000000, 'Kredit':0 },
   },
 };
 
@@ -107,6 +112,11 @@ const HEADER_ALIASES: Record<string, string> = {
   nama_item: 'item_name', item: 'item_name',
   qty_order: 'quantity_ordered', jumlah_order: 'quantity_ordered', qty: 'quantity_ordered',
   harga_satuan: 'unit_price', tenggat: 'deadline', tanggal_deadline: 'deadline',
+  no_referensi: 'reference_no', nomor_referensi: 'reference_no', referensi: 'reference_no',
+  tanggal: 'tanggal', tgl: 'tanggal', date: 'tanggal',
+  keterangan: 'description', deskripsi: 'description',
+  debit: 'debit',
+  kredit: 'credit', credit: 'credit',
 };
 
 function normalizeImportRow(rawRow: Record<string, any>) {

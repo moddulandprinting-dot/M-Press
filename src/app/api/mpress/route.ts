@@ -1068,7 +1068,7 @@ export async function POST(req: NextRequest) {
       if (!entity || !Array.isArray(rows)) return badRequest('entity dan rows wajib diisi');
       const m = (mode || 'PREVIEW').toUpperCase();
       if (!['PREVIEW','COMMIT'].includes(m)) return badRequest('mode harus PREVIEW atau COMMIT');
-      const allowed = ['users','bahan','produk','bom','machines','customers','suppliers','coa','wms_orders'];
+      const allowed = ['users','bahan','produk','bom','machines','customers','suppliers','coa','wms_orders','jurnal_saldo_awal'];
       if (!allowed.includes(entity)) return badRequest('entity tidak didukung');
 
       const normBool = (v:any, def:boolean|null=null) => {
@@ -1255,9 +1255,39 @@ export async function POST(req: NextRequest) {
               if (deadline === 'INVALID') { preview.push(err(rowNum,po,'Format deadline tidak valid')); continue; }
               preview.push(ok(rowNum,po,'UPDATE','Order WMS existing akan diupdate', { wms_po_number:po,client_name:client||existing.clientName,product_code:pcode||null,produk_id:prod?.id||existing.produkId,item_name:itemName||existing.itemName,quantity_ordered:qty??existing.quantityOrdered,unit:unit||existing.unit,unit_price:price??Number(existing.unitPrice),deadline: deadline instanceof Date ? deadline.toISOString() : (existing.deadline ? new Date(existing.deadline).toISOString() : null) }));
             }
+          } else if (entity === 'jurnal_saldo_awal') {
+            const refNo = normStr(r.reference_no || r.no_referensi);
+            const tanggal = normDate(r.tanggal);
+            const accountCode = normStr(r.account_code || r.kode_akun);
+            const description = normStr(r.description || r.keterangan);
+            const debit = normNum(r.debit);
+            const credit = normNum(r.credit ?? r.kredit);
+            if (!refNo) { preview.push(err(rowNum, refNo, 'No Referensi wajib diisi')); continue; }
+            if (tanggal === 'INVALID') { preview.push(err(rowNum, refNo, 'Format tanggal tidak valid (gunakan YYYY-MM-DD)')); continue; }
+            if (!tanggal) { preview.push(err(rowNum, refNo, 'Tanggal wajib diisi')); continue; }
+            if (!accountCode) { preview.push(err(rowNum, refNo, 'Kode Akun wajib diisi')); continue; }
+            const akun = byCoa.get(accountCode.toLowerCase());
+            if (!akun) { preview.push(err(rowNum, refNo, 'Kode Akun "' + accountCode + '" tidak ditemukan di COA')); continue; }
+            if (Number.isNaN(debit) || Number.isNaN(credit)) { preview.push(err(rowNum, refNo, 'Debit/Kredit harus angka')); continue; }
+            const d = Number(debit || 0); const c = Number(credit || 0);
+            if (d < 0 || c < 0) { preview.push(err(rowNum, refNo, 'Debit/Kredit tidak boleh negatif')); continue; }
+            if (d === 0 && c === 0) { preview.push(err(rowNum, refNo, 'Salah satu Debit atau Kredit harus > 0')); continue; }
+            if (d > 0 && c > 0) { preview.push(err(rowNum, refNo, 'Satu baris tidak boleh memiliki Debit dan Kredit sekaligus')); continue; }
+            preview.push(ok(rowNum, refNo + ' / ' + accountCode, 'INSERT', 'Baris jurnal akan diposting', { reference_no: refNo, tanggal: (tanggal as Date).toISOString().slice(0,10), account_code: accountCode, coa_id: (akun as any).id, description: description || ('Saldo awal / jurnal ' + refNo), debit: d, credit: c }));
           }
         } catch (e:any) {
           preview.push(err(rowNum, '', 'Gagal memproses baris: ' + (e?.message||'unknown')));
+        }
+      }
+
+      let balanceError: string | null = null;
+      if (entity === 'jurnal_saldo_awal') {
+        const valid = preview.filter((r:any)=>r.status!=='ERROR');
+        const totalDebit = valid.reduce((sum:number,r:any)=> sum + Number(r.normalized?.debit||0), 0);
+        const totalCredit = valid.reduce((sum:number,r:any)=> sum + Number(r.normalized?.credit||0), 0);
+        if (valid.length > 0 && Math.abs(totalDebit - totalCredit) > 0.01) {
+          balanceError = 'Total Debit (' + totalDebit.toFixed(2) + ') harus sama dengan Total Kredit (' + totalCredit.toFixed(2) + ')';
+          preview.push({ rowNum: 0, key: 'BALANCE', status:'ERROR', message: balanceError, normalized: null });
         }
       }
 
@@ -1270,9 +1300,10 @@ export async function POST(req: NextRequest) {
       };
 
       if (m === 'PREVIEW') {
-        return NextResponse.json({ success:true, mode:'PREVIEW', entity, summary, rows: preview });
+        return NextResponse.json({ success:true, mode:'PREVIEW', entity, summary, rows: preview, balanceError });
       }
 
+      if (balanceError) return badRequest(balanceError);
       const validRows = preview.filter((r:any)=>r.status!=='ERROR');
       const result = await db.transaction(async (tx) => {
         let inserted=0, updated=0;
@@ -1369,6 +1400,20 @@ export async function POST(req: NextRequest) {
               await tx.update(wmsOrders).set({ clientName:n.client_name, produkId:n.produk_id||existing.produkId, itemName:n.item_name, quantityOrdered:Number(n.quantity_ordered), unit:n.unit, unitPrice:String(Number(n.unit_price ?? existing.unitPrice)), deadline: n.deadline ? new Date(n.deadline) : existing.deadline }).where(eq(wmsOrders.id, existing.id));
               updated++;
             }
+          } else if (entity === 'jurnal_saldo_awal') {
+            const journalNo = 'JU-IMP-' + Date.now().toString().slice(-8) + '-' + String(inserted+updated+1).padStart(3,'0');
+            await tx.insert(jurnalUmum).values({
+              journalNo,
+              trxDate: String(n.tanggal),
+              sourceModule: 'CASH',
+              referenceNo: String(n.reference_no),
+              coaId: String(n.coa_id),
+              description: String(n.description || ('Saldo awal / jurnal ' + n.reference_no)),
+              debit: String(Number(n.debit||0).toFixed(2)),
+              credit: String(Number(n.credit||0).toFixed(2)),
+              createdBy: session.id,
+            });
+            inserted++;
           }
         }
         return { inserted, updated };
