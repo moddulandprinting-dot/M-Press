@@ -1,17 +1,13 @@
-<!-- BEGIN:nextjs-agent-rules -->
+﻿# Panduan Proyek M-PRESS (MODULLAND)
 
-## This is NOT the Next.js you know
+## Stack & Infrastruktur
+- **Framework:** Next.js (App Router, TypeScript, Tailwind CSS)
+- **Database:** Neon Serverless PostgreSQL (`@neondatabase/serverless`) + Drizzle ORM
+- **Skema Database:** `src/db/schema.ts` (16 tabel: Master Data, Inventory/SO, Produksi/WIP, FAT/Jurnal, Webhook)
+- **Core Engine:** `src/lib/accounting-engine.ts` (`postAutoJournal` & `recordStockMovement`)
+- **API Endpoints:** `src/app/api/mpress/route.ts` (aksi internal) & `src/app/api/webhooks/wms/route.ts` (integrasi Google Sheets WMS)
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->
-
-<!-- BEGIN:nextjs-agent-upgrade -->
-
-## Next.js upgrade reminders
-
-Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-<!-- END:nextjs-agent-upgrade -->
+## Aturan Modifikasi Kode
+1. Setiap perubahan pada skema tabel di `src/db/schema.ts` wajib diikuti perintah `npx drizzle-kit push` agar sinkron dengan branch Neon.
+2. Setiap transaksi yang memengaruhi stok wajib melewati `recordStockMovement()` dan setiap transaksi finansial/persediaan wajib memanggil `postAutoJournal()` dengan posisi Debit = Kredit.
+3. Pertahankan desain antarmuka **Mobile-First / Touch-Friendly** terutama pada tampilan `OPERATOR` dan `HOD`.
