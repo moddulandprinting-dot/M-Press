@@ -1,5 +1,6 @@
 ﻿'use client';
 import React, { useMemo, useState } from 'react';
+import { downloadImportTemplate, parseImportFile, type ImportEntity } from '@/lib/excel-import';
 
 function fmt(n: any) { return Number(n || 0).toLocaleString('id-ID'); }
 function download(name: string, content: string, type: string) {
@@ -31,6 +32,51 @@ function SelectField({label, children, className, ...props}: any) {
   return (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><select {...props} className={`mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white ${className||''}`}>{children}</select></label>);
 }
 
+function ImportModal({ open, onClose, entity, title, busy, onPreview, onCommit, preview, summary, onFile }: any) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl max-h-[92vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4 gap-3">
+          <div><h3 className="font-bold text-lg">{title}</h3><p className="text-xs text-slate-500">Upload .xlsx/.csv, preview validasi, lalu commit baris valid.</p></div>
+          <button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center mb-4">
+          <button onClick={() => downloadImportTemplate(entity)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Download Template (.xlsx)</button>
+          <label className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+            Pilih File Excel/CSV
+            <input type="file" accept=".xlsx,.csv" className="hidden" onChange={onFile} />
+          </label>
+          {preview?.length > 0 && <button disabled={busy || !summary || summary.valid===0} onClick={onCommit} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50">Simpan & Jalankan Import ({summary?.valid||0} baris valid)</button>}
+        </div>
+        {summary && <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-4 text-xs">
+          <div className="bg-slate-50 border rounded-lg p-2"><div className="text-slate-500">Total Baris</div><div className="font-bold text-lg">{summary.total}</div></div>
+          <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-2"><div className="text-emerald-700">Insert Baru</div><div className="font-bold text-lg text-emerald-700">{summary.insert}</div></div>
+          <div className="bg-blue-50 border border-blue-100 rounded-lg p-2"><div className="text-blue-700">Update</div><div className="font-bold text-lg text-blue-700">{summary.update}</div></div>
+          <div className="bg-rose-50 border border-rose-100 rounded-lg p-2"><div className="text-rose-700">Error</div><div className="font-bold text-lg text-rose-700">{summary.error}</div></div>
+          <div className="bg-amber-50 border border-amber-100 rounded-lg p-2"><div className="text-amber-700">Valid</div><div className="font-bold text-lg text-amber-700">{summary.valid}</div></div>
+        </div>}
+        <div className="overflow-x-auto border border-slate-200 rounded-lg">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50"><tr><th className="p-2 text-left">Row</th><th className="p-2 text-left">Key</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Pesan</th></tr></thead>
+            <tbody className="divide-y">
+              {(preview||[]).map((r:any, idx:number) => (
+                <tr key={idx} className={r.status==='ERROR'?'bg-rose-50/40':r.status==='UPDATE'?'bg-blue-50/30':'bg-emerald-50/20'}>
+                  <td className="p-2 font-mono">{r.rowNum}</td>
+                  <td className="p-2 font-mono">{r.key || '-'}</td>
+                  <td className="p-2"><span className={`px-2 py-0.5 rounded-full font-semibold ${r.status==='ERROR'?'bg-rose-100 text-rose-700':r.status==='UPDATE'?'bg-blue-100 text-blue-700':'bg-emerald-100 text-emerald-700'}`}>{r.status}</span></td>
+                  <td className="p-2">{r.message}</td>
+                </tr>
+              ))}
+              {(!preview || preview.length===0) && <tr><td className="p-4 text-slate-500" colSpan={4}>Belum ada file dipreview. Download template lalu upload file isi.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminWorkspace({ menu, data, session, runAction, busy }: any) {
   const users = data.users || []; const bahan = data.bahan || []; const produk = data.produk || []; const bom = data.bom || []; const machines = data.machines || [];
   const coa = data.coa || []; const logs = data.webhookLogs || []; const customers = data.customers || []; const suppliers = data.suppliers || [];
@@ -39,6 +85,49 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
   const [masterTab, setMasterTab] = useState<'bahan'|'produk'|'mesin'|'cs'>('bahan');
   const [modal, setModal] = useState<any>(null); // {type, mode, row}
   const [form, setForm] = useState<any>({});
+
+  // Import state
+  const [importEntity, setImportEntity] = useState<ImportEntity | null>(null);
+  const [importRows, setImportRows] = useState<any[]>([]);
+  const [importPreview, setImportPreview] = useState<any[]>([]);
+  const [importSummary, setImportSummary] = useState<any>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const openImport = (entity: ImportEntity) => { setImportEntity(entity); setImportRows([]); setImportPreview([]); setImportSummary(null); };
+  const closeImport = () => { setImportEntity(null); setImportRows([]); setImportPreview([]); setImportSummary(null); };
+  const runImportPreview = async (entity: ImportEntity, rows: any[]) => {
+    setImportBusy(true);
+    try {
+      const res = await fetch('/api/mpress', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ action:'ADMIN_IMPORT_DATA', entity, mode:'PREVIEW', rows }) });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || 'Preview gagal');
+      setImportPreview(json.rows || []); setImportSummary(json.summary || null);
+    } catch (e:any) { alert(e.message || 'Preview import gagal'); }
+    finally { setImportBusy(false); }
+  };
+  const handleImportFile = async (e: any) => {
+    const file = e.target.files?.[0];
+    if (!file || !importEntity) return;
+    try {
+      const rows = await parseImportFile(file);
+      setImportRows(rows);
+      await runImportPreview(importEntity, rows);
+    } catch (err:any) { alert(err.message || 'Gagal membaca file'); }
+    finally { e.target.value = ''; }
+  };
+  const commitImport = async () => {
+    if (!importEntity || importRows.length===0) return;
+    if (!confirm('Jalankan import untuk baris valid? Proses ini memakai transaksi database.')) return;
+    setImportBusy(true);
+    try {
+      const res = await fetch('/api/mpress', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ action:'ADMIN_IMPORT_DATA', entity: importEntity, mode:'COMMIT', rows: importRows }) });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || 'Import gagal');
+      setImportPreview(json.rows || []); setImportSummary(json.summary || null);
+      alert('Import selesai. Insert: ' + (json.committed?.inserted||0) + ', Update: ' + (json.committed?.updated||0));
+      window.location.reload();
+    } catch (err:any) { alert(err.message || 'Import gagal'); }
+    finally { setImportBusy(false); }
+  };
 
   const open = (type: string, mode: 'create'|'edit', row?: any) => { setModal({ type, mode, row }); setForm(row ? { ...row } : {}); };
   const close = () => { setModal(null); setForm({}); };
@@ -51,10 +140,11 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
     return <div className="space-y-4">
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div><h3 className="font-bold">Manajemen User (Super Admin)</h3><p className="text-sm text-slate-500">Tambah, edit, reset password, aktif/nonaktifkan, hapus user (dengan proteksi FK & akun sendiri).</p></div>
-        <div className="flex gap-2"><button onClick={() => exportCsv('users.csv', users)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export CSV</button><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-200 text-xs font-semibold">Backup JSON</button><button onClick={() => { open('user','create'); setForm({ role:'OPERATOR', isActive:true }); }} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah User</button></div>
+        <div className="flex gap-2 flex-wrap"><button onClick={()=>downloadImportTemplate('users')} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Download Template</button><button onClick={()=>openImport('users')} className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Import Excel/CSV</button><button onClick={() => exportCsv('users.csv', users)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export CSV</button><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-200 text-xs font-semibold">Backup JSON</button><button onClick={() => { open('user','create'); setForm({ role:'OPERATOR', isActive:true }); }} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah User</button></div>
       </div>
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Nama</th><th className="p-2 text-left">Email</th><th className="p-2 text-left">Role</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Aksi</th></tr></thead><tbody className="divide-y">{users.map((u:any)=>(<tr key={u.id}><td className="p-2 font-medium">{u.name}{u.id===session?.id && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">Akun Anda</span>}</td><td className="p-2 font-mono">{u.email}</td><td className="p-2">{u.role}</td><td className="p-2">{u.isActive?'AKTIF':'NONAKTIF'}</td><td className="p-2"><div className="flex flex-wrap gap-1"><button onClick={()=>open('user','edit',u)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>{ const np = prompt('Password baru untuk '+u.email+':'); if(np) submit('ADMIN_RESET_PASSWORD',{userId:u.id,newPassword:np}); }} className="px-2 py-1 rounded bg-amber-50 text-amber-700">Reset PW</button><button onClick={()=>submit('ADMIN_UPDATE_USER',{userId:u.id, isActive: !u.isActive, name:u.name, email:u.email, role:u.role})} className="px-2 py-1 rounded bg-slate-100">{u.isActive?'Nonaktifkan':'Aktifkan'}</button><button disabled={u.id===session?.id} onClick={()=>confirmDo('Hapus user '+u.email+'? (gagal jika ada histori transaksi)', 'ADMIN_DELETE_USER', {userId:u.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700 disabled:opacity-40">Hapus</button></div></td></tr>))}</tbody></table></div>
 
+      <ImportModal open={!!importEntity} onClose={closeImport} entity={importEntity} title={'Import ' + (importEntity ? (String(importEntity).toUpperCase()) : '')} busy={importBusy} preview={importPreview} summary={importSummary} onFile={handleImportFile} onCommit={commitImport} onPreview={()=>{}} />
       <Modal open={!!modal} onClose={close} title={modal?.mode==='create'?'Tambah User':'Edit User'}>
         {modal?.type==='user' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="Nama" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
@@ -107,6 +197,7 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
         </div>
       </div>}
 
+      <ImportModal open={!!importEntity} onClose={closeImport} entity={importEntity} title={'Import ' + (importEntity ? String(importEntity).toUpperCase() : '')} busy={importBusy} preview={importPreview} summary={importSummary} onFile={handleImportFile} onCommit={commitImport} onPreview={()=>{}} />
       <Modal open={!!modal} onClose={close} title={`${modal?.mode==='create'?'Tambah':'Edit'} ${modal?.type||''}`}>
         {modal?.type==='bahan' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="SKU Code" value={form.skuCode||''} onChange={(e:any)=>setForm({...form,skuCode:e.target.value})} />
@@ -166,7 +257,7 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
     return <div className="space-y-4">
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <div><h3 className="font-bold">Master COA & Koreksi Keuangan</h3><p className="text-sm text-slate-500">Kelola chart of accounts dan void/hapus transaksi salah input (Super Admin).</p></div>
-        <div className="flex gap-2"><button onClick={()=>exportCsv('coa.csv', coa)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export COA CSV</button><button onClick={()=>exportCsv('jurnal.csv', jurnal)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Jurnal CSV</button><button onClick={()=>{open('coa','create'); setForm({accountType:'ASSET',normalBalance:'DEBIT',isActive:true});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah COA</button></div>
+        <div className="flex gap-2 flex-wrap"><button onClick={()=>downloadImportTemplate('coa')} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Download Template COA</button><button onClick={()=>openImport('coa')} className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Import COA</button><button onClick={()=>exportCsv('coa.csv', coa)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export COA CSV</button><button onClick={()=>exportCsv('jurnal.csv', jurnal)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Jurnal CSV</button><button onClick={()=>{open('coa','create'); setForm({accountType:'ASSET',normalBalance:'DEBIT',isActive:true});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah COA</button></div>
       </div>
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Kode</th><th className="p-2 text-left">Nama</th><th className="p-2">Tipe</th><th className="p-2">Normal</th><th className="p-2">Aktif</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{coa.map((c:any)=>(<tr key={c.id}><td className="p-2 font-mono font-bold">{c.accountCode}</td><td className="p-2">{c.accountName}</td><td className="p-2">{c.accountType}</td><td className="p-2">{c.normalBalance}</td><td className="p-2">{c.isActive?'Ya':'Tidak'}</td><td className="p-2"><div className="flex gap-1 flex-wrap"><button onClick={()=>open('coa','edit',c)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>submit('ADMIN_UPDATE_COA',{coaId:c.id,isActive:!c.isActive})} className="px-2 py-1 rounded bg-slate-100">{c.isActive?'Nonaktifkan':'Aktifkan'}</button><button onClick={()=>confirmDo('Hapus COA '+c.accountCode+'? (ditolak jika sudah dipakai jurnal/kas)', 'ADMIN_DELETE_COA',{coaId:c.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></td></tr>))}</tbody></table></div>
 
@@ -178,6 +269,7 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
         </div>
       </div>
 
+      <ImportModal open={!!importEntity} onClose={closeImport} entity={importEntity} title={'Import ' + (importEntity ? String(importEntity).toUpperCase() : '')} busy={importBusy} preview={importPreview} summary={importSummary} onFile={handleImportFile} onCommit={commitImport} onPreview={()=>{}} />
       <Modal open={!!modal} onClose={close} title={`${modal?.mode==='create'?'Tambah':'Edit'} COA`}>
         {modal?.type==='coa' && <div className="grid md:grid-cols-2 gap-3">
           <Input label="Kode Akun" value={form.accountCode||''} onChange={(e:any)=>setForm({...form,accountCode:e.target.value})} />
@@ -194,9 +286,10 @@ export default function AdminWorkspace({ menu, data, session, runAction, busy }:
   return <div className="space-y-4">
     <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
       <div><h3 className="font-bold">Kontrol Order, SO & Log Sistem (Super Admin)</h3><p className="text-sm text-slate-500">Reset data uji, hapus order/SO, bersihkan webhook log, dan download backup.</p></div>
-      <div className="flex gap-2 flex-wrap"><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Download Backup (JSON)</button><button onClick={()=>exportCsv('orders.csv', orders)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Orders CSV</button><button onClick={()=>exportCsv('webhook-logs.csv', logs)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Logs CSV</button></div>
+      <div className="flex gap-2 flex-wrap"><button onClick={()=>downloadImportTemplate('wms_orders')} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Template Order WMS</button><button onClick={()=>openImport('wms_orders')} className="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Import Order WMS</button><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Download Backup (JSON)</button><button onClick={()=>exportCsv('orders.csv', orders)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Orders CSV</button><button onClick={()=>exportCsv('webhook-logs.csv', logs)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Logs CSV</button></div>
     </div>
 
+    <ImportModal open={!!importEntity} onClose={closeImport} entity={importEntity} title={'Import ' + (importEntity ? String(importEntity).toUpperCase() : '')} busy={importBusy} preview={importPreview} summary={importSummary} onFile={handleImportFile} onCommit={commitImport} onPreview={()=>{}} />
     <div className="bg-white rounded-xl border border-slate-200 p-4">
       <h4 className="font-bold mb-3">Order WMS / Produksi (Reset Data Uji)</h4>
       <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">PO</th><th className="p-2 text-left">Item</th><th className="p-2">Status</th><th className="p-2">Billing</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{orders.map((o:any)=>(<tr key={o.id}><td className="p-2 font-mono">{o.wmsPoNumber}</td><td className="p-2">{o.itemName}</td><td className="p-2">{o.productionStatus}</td><td className="p-2">{o.billingStatus}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus order '+o.wmsPoNumber+' beserta task/WIP/invoice/ledger/jurnal terkait?','ADMIN_DELETE_ORDER',{orderId:o.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus / Reset</button></td></tr>))}{orders.length===0 && <tr><td className="p-3 text-slate-500" colSpan={5}>Tidak ada order.</td></tr>}</tbody></table></div>

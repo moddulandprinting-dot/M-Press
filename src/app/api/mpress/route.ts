@@ -1062,6 +1062,312 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json({success:true,ok:true});
     }
+﻿    if (action === 'ADMIN_IMPORT_DATA') {
+      needAdmin();
+      const { entity, mode, rows } = body;
+      if (!entity || !Array.isArray(rows)) return badRequest('entity dan rows wajib diisi');
+      const m = (mode || 'PREVIEW').toUpperCase();
+      if (!['PREVIEW','COMMIT'].includes(m)) return badRequest('mode harus PREVIEW atau COMMIT');
+      const allowed = ['users','bahan','produk','bom','machines','customers','suppliers','coa','wms_orders'];
+      if (!allowed.includes(entity)) return badRequest('entity tidak didukung');
+
+      const normBool = (v:any, def:boolean|null=null) => {
+        const t = String(v ?? '').trim().toLowerCase();
+        if (t === '') return def;
+        if (['true','1','ya','yes','y'].includes(t)) return true;
+        if (['false','0','tidak','no','n'].includes(t)) return false;
+        return def;
+      };
+      const normNum = (v:any) => { const t = String(v ?? '').trim().replace(/,/g,''); if (t==='') return null; const n = Number(t); return Number.isFinite(n) ? n : NaN; };
+      const normInt = (v:any) => { const n = normNum(v); if (n===null) return null; if (!Number.isFinite(n)) return NaN; return Math.trunc(n as number); };
+      const normStr = (v:any) => String(v ?? '').trim();
+      const normDate = (v:any) => {
+        const t = String(v ?? '').trim(); if (!t) return null;
+        const d = new Date(t); if (!isNaN(d.getTime())) return d;
+        const n = Number(t); if (Number.isFinite(n) && n > 20000 && n < 60000) { const dd = new Date(Math.round((n - 25569) * 86400 * 1000)); if(!isNaN(dd.getTime())) return dd; }
+        return 'INVALID';
+      };
+      const err = (rowNum:number, key:string, message:string, normalized?:any) => ({ rowNum, key, status:'ERROR' as const, message, normalized });
+      const ok = (rowNum:number, key:string, status:'INSERT'|'UPDATE', message:string, normalized?:any) => ({ rowNum, key, status, message, normalized });
+
+      const [dbUsers, dbBahan, dbProduk, dbBom, dbMachines, dbCustomers, dbSuppliers, dbCoa, dbOrders] = await Promise.all([
+        db.select().from(users),
+        db.select().from(masterBahan),
+        db.select().from(masterProduk),
+        db.select().from(masterStandarProduk),
+        db.select().from(machines),
+        db.select().from(masterCustomer),
+        db.select().from(masterSupplier),
+        db.select().from(coa),
+        db.select().from(wmsOrders),
+      ]);
+
+      const byEmail = new Map(dbUsers.map((u:any)=>[String(u.email).toLowerCase(), u]));
+      const bySku = new Map(dbBahan.map((b:any)=>[String(b.skuCode).toLowerCase(), b]));
+      const byProduct = new Map(dbProduk.map((p:any)=>[String(p.productCode).toLowerCase(), p]));
+      const byBom = new Map(dbBom.map((b:any)=>[String(b.productId)+'::'+String(b.bahanId), b]));
+      const byMachine = new Map(dbMachines.map((m:any)=>[String(m.machineCode).toLowerCase(), m]));
+      const byCustomer = new Map(dbCustomers.map((c:any)=>[String(c.customerCode).toLowerCase(), c]));
+      const bySupplier = new Map(dbSuppliers.map((s:any)=>[String(s.supplierCode).toLowerCase(), s]));
+      const byCoa = new Map(dbCoa.map((c:any)=>[String(c.accountCode).toLowerCase(), c]));
+      const byPo = new Map(dbOrders.map((o:any)=>[String(o.wmsPoNumber).toLowerCase(), o]));
+
+      const seen = new Set<string>();
+      const preview: any[] = [];
+
+      for (let i=0;i<rows.length;i++) {
+        const r = rows[i] || {};
+        const rowNum = Number(r.__rowNum || (i+2));
+        try {
+          if (entity === 'users') {
+            const email = normStr(r.email).toLowerCase();
+            const name = normStr(r.name);
+            const password = normStr(r.password);
+            const role = normStr(r.role).toUpperCase();
+            const isActive = normBool(r.is_active, true);
+            if (!email) { preview.push(err(rowNum, email, 'email wajib diisi')); continue; }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { preview.push(err(rowNum,email,'Format email tidak valid')); continue; }
+            const key = 'email:'+email;
+            if (seen.has(key)) { preview.push(err(rowNum,email,'Duplikat email di file import')); continue; }
+            seen.add(key);
+            const existing = byEmail.get(email);
+            if (!existing) {
+              if (!name || !password || !role) { preview.push(err(rowNum,email,'User baru wajib isi name,password,role')); continue; }
+              if (!['ADMIN','HOD','OPERATOR','FAT'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid (ADMIN|HOD|OPERATOR|FAT)')); continue; }
+              preview.push(ok(rowNum,email,'INSERT','User baru akan dibuat', { email,name,role,isActive:!!isActive, hasPassword:true }));
+            } else {
+              if (role && !['ADMIN','HOD','OPERATOR','FAT'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid')); continue; }
+              if (existing.id === session.id && ((role && role !== 'ADMIN') || isActive === false)) { preview.push(err(rowNum,email,'Tidak boleh menurunkan role/nonaktifkan akun sendiri')); continue; }
+              preview.push(ok(rowNum,email,'UPDATE','User existing akan diupdate' + (password ? ' (password direset)' : ''), { email,name:name||existing.name,role:role||existing.role,isActive: isActive==null?existing.isActive:!!isActive, hasPassword: !!password }));
+            }
+          } else if (entity === 'bahan') {
+            const sku = normStr(r.sku_code);
+            const name = normStr(r.name);
+            const category = normStr(r.category).toUpperCase();
+            const unit = normStr(r.unit);
+            const rack = normStr(r.rack_location) || null;
+            const minStock = normNum(r.min_stock_threshold); const avg = normNum(r.moving_avg_cost); const stock = normNum(r.current_stock);
+            if (!sku) { preview.push(err(rowNum, sku, 'sku_code wajib diisi')); continue; }
+            const key='sku:'+sku.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,sku,'Duplikat sku_code di file import')); continue; } seen.add(key);
+            if ([minStock,avg,stock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,sku,'min_stock_threshold/moving_avg_cost/current_stock harus angka')); continue; }
+            if ((minStock??0) < 0 || (avg??0) < 0 || (stock??0) < 0) { preview.push(err(rowNum,sku,'Nilai angka tidak boleh negatif')); continue; }
+            const existing = bySku.get(sku.toLowerCase());
+            if (!existing) {
+              if (!name || !category || !unit) { preview.push(err(rowNum,sku,'Bahan baru wajib isi name,category,unit')); continue; }
+              if (!['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category tidak valid')); continue; }
+              preview.push(ok(rowNum,sku,'INSERT','Bahan baru akan dibuat', { sku_code:sku,name,category,unit,rack_location:rack,min_stock_threshold:minStock??0,moving_avg_cost:avg??0,current_stock:stock??0 }));
+            } else {
+              if (category && !['PAPER','INK','PLATE','LAMINATION','CONSUMABLE'].includes(category)) { preview.push(err(rowNum,sku,'category tidak valid')); continue; }
+              const newStock = stock==null ? null : Number(stock);
+              const diff = newStock==null ? 0 : (newStock - Number(existing.currentStock));
+              preview.push(ok(rowNum,sku,'UPDATE','Bahan existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ', adjustment)') : ''), { sku_code:sku,name:name||existing.name,category:category||existing.category,unit:unit||existing.unit,rack_location:rack ?? existing.rackLocation,min_stock_threshold:minStock??Number(existing.minStockThreshold),moving_avg_cost:avg??Number(existing.movingAvgCost),current_stock:newStock, stockDiff: diff }));
+            }
+          } else if (entity === 'produk') {
+            const code = normStr(r.product_code); const name = normStr(r.name); const unit = normStr(r.unit);
+            const price = normNum(r.base_selling_price); const stock = normNum(r.current_stock);
+            const specs = { material: normStr(r.material), size: normStr(r.size), color: normStr(r.color), finishing: normStr(r.finishing) };
+            if (!code) { preview.push(err(rowNum,code,'product_code wajib diisi')); continue; }
+            const key='prd:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat product_code di file import')); continue; } seen.add(key);
+            if ([price,stock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,code,'base_selling_price/current_stock harus angka')); continue; }
+            if ((price??0) < 0 || (stock??0) < 0) { preview.push(err(rowNum,code,'Nilai angka tidak boleh negatif')); continue; }
+            const existing = byProduct.get(code.toLowerCase());
+            if (!existing) {
+              if (!name || !unit) { preview.push(err(rowNum,code,'Produk baru wajib isi name,unit')); continue; }
+              preview.push(ok(rowNum,code,'INSERT','Produk baru akan dibuat', { product_code:code,name,unit,base_selling_price:price??0,current_stock:stock??0,specs }));
+            } else {
+              const newStock = stock==null ? null : Number(stock);
+              const diff = newStock==null ? 0 : (newStock - Number(existing.currentStock));
+              preview.push(ok(rowNum,code,'UPDATE','Produk existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ')') : ''), { product_code:code,name:name||existing.name,unit:unit||existing.unit,base_selling_price:price??Number(existing.baseSellingPrice),current_stock:newStock,specs,stockDiff:diff }));
+            }
+          } else if (entity === 'bom') {
+            const pcode = normStr(r.product_code); const scode = normStr(r.sku_code);
+            const qty = normNum(r.qty_per_unit); const waste = normNum(String(r.waste_allowance_pct).replace('%',''));
+            if (!pcode || !scode) { preview.push(err(rowNum, pcode+'+'+scode, 'product_code dan sku_code wajib diisi')); continue; }
+            const key='bom:'+pcode.toLowerCase()+'::'+scode.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,pcode+'+'+scode,'Duplikat kombinasi product_code+sku_code di file')); continue; } seen.add(key);
+            const prod = byProduct.get(pcode.toLowerCase()); const bhn = bySku.get(scode.toLowerCase());
+            if (!prod) { preview.push(err(rowNum,pcode+'+'+scode,'product_code "' + pcode + '" tidak ditemukan di master_produk')); continue; }
+            if (!bhn) { preview.push(err(rowNum,pcode+'+'+scode,'sku_code "' + scode + '" tidak ditemukan di master_bahan')); continue; }
+            if (qty==null || Number.isNaN(qty) || qty <= 0) { preview.push(err(rowNum,pcode+'+'+scode,'qty_per_unit wajib dan harus > 0')); continue; }
+            if (Number.isNaN(waste) || (waste??0) < 0) { preview.push(err(rowNum,pcode+'+'+scode,'waste_allowance_pct tidak valid')); continue; }
+            const existing = byBom.get(String(prod.id)+'::'+String(bhn.id));
+            preview.push(ok(rowNum,pcode+' + '+scode, existing?'UPDATE':'INSERT', existing?'BOM existing akan diupdate':'BOM baru akan ditambahkan', { product_id:prod.id,bahan_id:bhn.id,product_code:pcode,sku_code:scode,qty_per_unit:qty,waste_allowance_pct:waste??0 }));
+          } else if (entity === 'machines') {
+            const code = normStr(r.machine_code); const name = normStr(r.name); const category = normStr(r.category).toUpperCase(); const status = normStr(r.status).toUpperCase() || 'IDLE';
+            if (!code) { preview.push(err(rowNum,code,'machine_code wajib diisi')); continue; }
+            const key='m:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat machine_code di file')); continue; } seen.add(key);
+            const existing = byMachine.get(code.toLowerCase());
+            if (!existing && (!name || !category)) { preview.push(err(rowNum,code,'Mesin baru wajib isi name,category')); continue; }
+            if (category && !['OFFSET','DIGITAL','FINISHING'].includes(category)) { preview.push(err(rowNum,code,'category tidak valid')); continue; }
+            if (status && !['IDLE','RUNNING','MAINTENANCE'].includes(status)) { preview.push(err(rowNum,code,'status tidak valid')); continue; }
+            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'Mesin existing akan diupdate':'Mesin baru akan dibuat', { machine_code:code,name:name||(existing?.name||''),category:category||(existing?.category||'OFFSET'),status:status||existing?.status||'IDLE' }));
+          } else if (entity === 'customers') {
+            const code = normStr(r.customer_code); const name = normStr(r.name); const npwp = normStr(r.npwp)||null; const address = normStr(r.address)||null; const terms = normInt(r.payment_terms_days); const isWms = normBool(r.is_wms_entity, false);
+            if (!code) { preview.push(err(rowNum,code,'customer_code wajib diisi')); continue; }
+            const key='c:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat customer_code di file')); continue; } seen.add(key);
+            const existing = byCustomer.get(code.toLowerCase());
+            if (!existing && !name) { preview.push(err(rowNum,code,'Customer baru wajib isi name')); continue; }
+            if (Number.isNaN(terms) || (terms??0) < 0) { preview.push(err(rowNum,code,'payment_terms_days tidak valid')); continue; }
+            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'Customer existing akan diupdate':'Customer baru akan dibuat', { customer_code:code,name:name||(existing?.name||''),npwp,address,payment_terms_days:terms??existing?.paymentTermsDays??30,is_wms_entity:!!isWms }));
+          } else if (entity === 'suppliers') {
+            const code = normStr(r.supplier_code); const name = normStr(r.name); const npwp = normStr(r.npwp)||null; const phone = normStr(r.phone)||null; const terms = normInt(r.payment_terms_days);
+            if (!code) { preview.push(err(rowNum,code,'supplier_code wajib diisi')); continue; }
+            const key='s:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat supplier_code di file')); continue; } seen.add(key);
+            const existing = bySupplier.get(code.toLowerCase());
+            if (!existing && !name) { preview.push(err(rowNum,code,'Supplier baru wajib isi name')); continue; }
+            if (Number.isNaN(terms) || (terms??0) < 0) { preview.push(err(rowNum,code,'payment_terms_days tidak valid')); continue; }
+            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'Supplier existing akan diupdate':'Supplier baru akan dibuat', { supplier_code:code,name:name||(existing?.name||''),npwp,phone,payment_terms_days:terms??existing?.paymentTermsDays??30 }));
+          } else if (entity === 'coa') {
+            const code = normStr(r.account_code); const name = normStr(r.account_name); const type = normStr(r.account_type).toUpperCase(); const nb = normStr(r.normal_balance).toUpperCase(); const isActive = normBool(r.is_active, true);
+            if (!code) { preview.push(err(rowNum,code,'account_code wajib diisi')); continue; }
+            const key='coa:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat account_code di file')); continue; } seen.add(key);
+            const existing = byCoa.get(code.toLowerCase());
+            if (!existing && (!name || !type || !nb)) { preview.push(err(rowNum,code,'COA baru wajib isi account_name,account_type,normal_balance')); continue; }
+            if (type && !['ASSET','LIABILITY','EQUITY','REVENUE','COGS','EXPENSE'].includes(type)) { preview.push(err(rowNum,code,'account_type tidak valid')); continue; }
+            if (nb && !['DEBIT','CREDIT'].includes(nb)) { preview.push(err(rowNum,code,'normal_balance tidak valid')); continue; }
+            preview.push(ok(rowNum,code, existing?'UPDATE':'INSERT', existing?'COA existing akan diupdate':'COA baru akan dibuat', { account_code:code,account_name:name||(existing?.accountName||''),account_type:type||(existing?.accountType||'ASSET'),normal_balance:nb||(existing?.normalBalance||'DEBIT'),is_active:isActive==null?(existing?.isActive??true):!!isActive }));
+          } else if (entity === 'wms_orders') {
+            const po = normStr(r.wms_po_number); const client = normStr(r.client_name); const pcode = normStr(r.product_code);
+            const itemName = normStr(r.item_name); const qty = normInt(r.quantity_ordered); const unit = normStr(r.unit); const price = normNum(r.unit_price); const deadline = normDate(r.deadline);
+            if (!po) { preview.push(err(rowNum,po,'wms_po_number wajib diisi')); continue; }
+            const key='po:'+po.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,po,'Duplikat wms_po_number di file')); continue; } seen.add(key);
+            const existing = byPo.get(po.toLowerCase());
+            const prod = pcode ? byProduct.get(pcode.toLowerCase()) : null;
+            if (pcode && !prod) { preview.push(err(rowNum,po,'product_code "' + pcode + '" tidak ditemukan')); continue; }
+            if (!existing) {
+              if (!client || !itemName || !qty || !unit) { preview.push(err(rowNum,po,'Order baru wajib isi client_name,item_name,quantity_ordered,unit')); continue; }
+              if (!Number.isFinite(qty) || (qty as number) <= 0) { preview.push(err(rowNum,po,'quantity_ordered harus integer > 0')); continue; }
+              if (Number.isNaN(price) || (price??0) < 0) { preview.push(err(rowNum,po,'unit_price tidak valid')); continue; }
+              if (deadline === 'INVALID') { preview.push(err(rowNum,po,'Format deadline tidak valid (gunakan YYYY-MM-DD)')); continue; }
+              preview.push(ok(rowNum,po,'INSERT','Order WMS baru akan dibuat', { wms_po_number:po,client_name:client,product_code:pcode||null,produk_id:prod?.id||null,item_name:itemName,quantity_ordered:qty,unit,unit_price:price??0,deadline: deadline instanceof Date ? deadline.toISOString() : null }));
+            } else {
+              if (existing.productionStatus !== 'NEW_FROM_WMS') { preview.push(err(rowNum,po,'Order sudah berjalan (' + existing.productionStatus + '), update massal ditolak. Hanya NEW_FROM_WMS.')); continue; }
+              if (qty!=null && (!Number.isFinite(qty) || (qty as number) <= 0)) { preview.push(err(rowNum,po,'quantity_ordered harus integer > 0')); continue; }
+              if (Number.isNaN(price) || (price??0) < 0) { preview.push(err(rowNum,po,'unit_price tidak valid')); continue; }
+              if (deadline === 'INVALID') { preview.push(err(rowNum,po,'Format deadline tidak valid')); continue; }
+              preview.push(ok(rowNum,po,'UPDATE','Order WMS existing akan diupdate', { wms_po_number:po,client_name:client||existing.clientName,product_code:pcode||null,produk_id:prod?.id||existing.produkId,item_name:itemName||existing.itemName,quantity_ordered:qty??existing.quantityOrdered,unit:unit||existing.unit,unit_price:price??Number(existing.unitPrice),deadline: deadline instanceof Date ? deadline.toISOString() : (existing.deadline ? new Date(existing.deadline).toISOString() : null) }));
+            }
+          }
+        } catch (e:any) {
+          preview.push(err(rowNum, '', 'Gagal memproses baris: ' + (e?.message||'unknown')));
+        }
+      }
+
+      const summary = {
+        total: preview.length,
+        insert: preview.filter((r:any)=>r.status==='INSERT').length,
+        update: preview.filter((r:any)=>r.status==='UPDATE').length,
+        error: preview.filter((r:any)=>r.status==='ERROR').length,
+        valid: preview.filter((r:any)=>r.status!=='ERROR').length,
+      };
+
+      if (m === 'PREVIEW') {
+        return NextResponse.json({ success:true, mode:'PREVIEW', entity, summary, rows: preview });
+      }
+
+      const validRows = preview.filter((r:any)=>r.status!=='ERROR');
+      const result = await db.transaction(async (tx) => {
+        let inserted=0, updated=0;
+        for (const row of validRows) {
+          const n = row.normalized || {};
+          if (entity === 'users') {
+            const existing = byEmail.get(String(n.email).toLowerCase());
+            const orig = rows.find((rr:any)=>Number(rr.__rowNum||0)===Number(row.rowNum));
+            const rawPass = normStr(orig?.password);
+            if (!existing) {
+              const passwordHash = await hashPassword(String(rawPass || 'password123'));
+              await tx.insert(users).values({ name:n.name, email:String(n.email).toLowerCase(), passwordHash, role:n.role, isActive: !!n.isActive });
+              inserted++;
+            } else {
+              const patch:any = { name:n.name || existing.name, role:n.role || existing.role, isActive: typeof n.isActive==='boolean'?n.isActive:existing.isActive };
+              if (rawPass) patch.passwordHash = await hashPassword(rawPass);
+              await tx.update(users).set(patch).where(eq(users.id, existing.id));
+              updated++;
+            }
+          } else if (entity === 'bahan') {
+            const existing = bySku.get(String(n.sku_code).toLowerCase());
+            if (!existing) {
+              const [b] = await tx.insert(masterBahan).values({ skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location||null, minStockThreshold:String(Number(n.min_stock_threshold||0)), movingAvgCost:String(Number(n.moving_avg_cost||0)), currentStock:String(Number(n.current_stock||0)) }).returning();
+              const initQty = Number(n.current_stock||0); const initCost = Number(n.moving_avg_cost||0);
+              if (initQty > 0) {
+                await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:b.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+b.skuCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(initCost.toFixed(2)), totalValue:String((initQty*initCost).toFixed(2)), createdBy: session.id });
+              }
+              inserted++;
+            } else {
+              const patch:any = { skuCode:n.sku_code, name:n.name, category:n.category, unit:n.unit, rackLocation:n.rack_location ?? existing.rackLocation, minStockThreshold:String(Number(n.min_stock_threshold ?? existing.minStockThreshold)), movingAvgCost:String(Number(n.moving_avg_cost ?? existing.movingAvgCost)) };
+              const newStock = n.current_stock==null ? null : Number(n.current_stock);
+              if (newStock != null && Number(newStock) !== Number(existing.currentStock)) {
+                const diff = newStock - Number(existing.currentStock);
+                const unitCost = Number(n.moving_avg_cost ?? existing.movingAvgCost);
+                patch.currentStock = String(newStock.toFixed(2));
+                await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:existing.id, movementType:'ADJUSTMENT_SO', referenceNo:'IMPORT-ADJ-'+existing.skuCode+'-'+Date.now().toString().slice(-6), qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(newStock.toFixed(2)), unitCost:String(unitCost.toFixed(2)), totalValue:String((Math.abs(diff)*unitCost).toFixed(2)), createdBy: session.id });
+              }
+              await tx.update(masterBahan).set(patch).where(eq(masterBahan.id, existing.id));
+              updated++;
+            }
+          } else if (entity === 'produk') {
+            const existing = byProduct.get(String(n.product_code).toLowerCase());
+            const mergedSpecs = { ...((existing?.defaultSpecs as any) || {}) };
+            for (const k of ['material','size','color','finishing']) { const val = normStr((n.specs||{})[k]); if (val) mergedSpecs[k] = val; else if (mergedSpecs[k] == null) mergedSpecs[k] = ''; }
+            if (!existing) {
+              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)) }).returning();
+              const initQty = Number(n.current_stock||0);
+              if (initQty > 0) {
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:p.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+p.productCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(Number(n.base_selling_price||0).toFixed(2)), totalValue:String((initQty*Number(n.base_selling_price||0)).toFixed(2)), createdBy: session.id });
+              }
+              inserted++;
+            } else {
+              const patch:any = { productCode:n.product_code, name:n.name, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price ?? existing.baseSellingPrice)), defaultSpecs: mergedSpecs };
+              const newStock = n.current_stock==null ? null : Number(n.current_stock);
+              if (newStock != null && Number(newStock) !== Number(existing.currentStock)) {
+                const diff = newStock - Number(existing.currentStock);
+                patch.currentStock = String(newStock.toFixed(2));
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', referenceNo:'IMPORT-ADJ-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(newStock.toFixed(2)), unitCost:String(Number(n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diff)*Number(n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
+              }
+              await tx.update(masterProduk).set(patch).where(eq(masterProduk.id, existing.id));
+              updated++;
+            }
+          } else if (entity === 'bom') {
+            const existing = byBom.get(String(n.product_id)+'::'+String(n.bahan_id));
+            if (!existing) {
+              await tx.insert(masterStandarProduk).values({ productId:n.product_id, bahanId:n.bahan_id, qtyPerUnit:String(Number(n.qty_per_unit)), wasteAllowancePct:String(Number(n.waste_allowance_pct||0)) });
+              inserted++;
+            } else {
+              await tx.update(masterStandarProduk).set({ qtyPerUnit:String(Number(n.qty_per_unit)), wasteAllowancePct:String(Number(n.waste_allowance_pct||0)) }).where(eq(masterStandarProduk.id, existing.id));
+              updated++;
+            }
+          } else if (entity === 'machines') {
+            const existing = byMachine.get(String(n.machine_code).toLowerCase());
+            if (!existing) { await tx.insert(machines).values({ machineCode:n.machine_code, name:n.name, category:n.category, status:n.status||'IDLE' }); inserted++; }
+            else { await tx.update(machines).set({ machineCode:n.machine_code, name:n.name, category:n.category||existing.category, status:n.status||existing.status }).where(eq(machines.id, existing.id)); updated++; }
+          } else if (entity === 'customers') {
+            const existing = byCustomer.get(String(n.customer_code).toLowerCase());
+            if (!existing) { await tx.insert(masterCustomer).values({ customerCode:n.customer_code, name:n.name, npwp:n.npwp||null, address:n.address||null, paymentTermsDays:Number(n.payment_terms_days||30), isWmsEntity: !!n.is_wms_entity }); inserted++; }
+            else { await tx.update(masterCustomer).set({ customerCode:n.customer_code, name:n.name, npwp:n.npwp??existing.npwp, address:n.address??existing.address, paymentTermsDays:Number(n.payment_terms_days ?? existing.paymentTermsDays), isWmsEntity: !!n.is_wms_entity }).where(eq(masterCustomer.id, existing.id)); updated++; }
+          } else if (entity === 'suppliers') {
+            const existing = bySupplier.get(String(n.supplier_code).toLowerCase());
+            if (!existing) { await tx.insert(masterSupplier).values({ supplierCode:n.supplier_code, name:n.name, npwp:n.npwp||null, phone:n.phone||null, paymentTermsDays:Number(n.payment_terms_days||30) }); inserted++; }
+            else { await tx.update(masterSupplier).set({ supplierCode:n.supplier_code, name:n.name, npwp:n.npwp??existing.npwp, phone:n.phone??existing.phone, paymentTermsDays:Number(n.payment_terms_days ?? existing.paymentTermsDays) }).where(eq(masterSupplier.id, existing.id)); updated++; }
+          } else if (entity === 'coa') {
+            const existing = byCoa.get(String(n.account_code).toLowerCase());
+            if (!existing) { await tx.insert(coa).values({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type, normalBalance:n.normal_balance, isActive: typeof n.is_active==='boolean'?n.is_active:true }); inserted++; }
+            else { await tx.update(coa).set({ accountCode:n.account_code, accountName:n.account_name, accountType:n.account_type||existing.accountType, normalBalance:n.normal_balance||existing.normalBalance, isActive: typeof n.is_active==='boolean'?n.is_active:existing.isActive }).where(eq(coa.id, existing.id)); updated++; }
+          } else if (entity === 'wms_orders') {
+            const existing = byPo.get(String(n.wms_po_number).toLowerCase());
+            if (!existing) {
+              await tx.insert(wmsOrders).values({ wmsPoNumber:n.wms_po_number, clientName:n.client_name, produkId:n.produk_id||null, itemName:n.item_name, quantityOrdered:Number(n.quantity_ordered), unit:n.unit, unitPrice:String(Number(n.unit_price||0)), deadline: n.deadline ? new Date(n.deadline) : null, specifications: {}, productionStatus:'NEW_FROM_WMS', billingStatus:'UNBILLED' });
+              inserted++;
+            } else {
+              await tx.update(wmsOrders).set({ clientName:n.client_name, produkId:n.produk_id||existing.produkId, itemName:n.item_name, quantityOrdered:Number(n.quantity_ordered), unit:n.unit, unitPrice:String(Number(n.unit_price ?? existing.unitPrice)), deadline: n.deadline ? new Date(n.deadline) : existing.deadline }).where(eq(wmsOrders.id, existing.id));
+              updated++;
+            }
+          }
+        }
+        return { inserted, updated };
+      });
+
+      return NextResponse.json({ success:true, mode:'COMMIT', entity, summary, committed: result, rows: preview });
+    }
+
     if (action === 'ADMIN_DELETE_WEBHOOK_LOGS') {
       needAdmin();
       const { olderThanDays } = body;
