@@ -23,7 +23,7 @@ import {
 } from '@/db/schema';
 import { and, desc, eq } from 'drizzle-orm';
 import { postAutoJournal, recordStockMovement } from '@/lib/accounting-engine';
-import { canAccess, getSession } from '@/lib/auth';
+import { canAccess, getSession, hashPassword } from '@/lib/auth';
 
 function unauthorized() {
   return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -495,10 +495,364 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, ...result });
     }
 
-    return badRequest('Unknown action');
+    // ==================== ADMIN GOD MODE ACTIONS ====================
+    const isAdmin = session.role === 'ADMIN';
+    const needAdmin = () => { if (!isAdmin) throw new Error('Akses khusus ADMIN'); };
+
+    if (action === 'ADMIN_CREATE_USER') {
+      needAdmin();
+      const { name, email, password, role, isActive } = body;
+      if (!name || !email || !password || !role) return badRequest('name,email,password,role wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const exists = await tx.select({id: users.id}).from(users).where(eq(users.email, String(email).toLowerCase()));
+        if (exists.length) throw new Error('Email sudah terdaftar');
+        const passwordHash = await hashPassword(String(password));
+        const [u] = await tx.insert(users).values({ name: String(name), email: String(email).toLowerCase(), passwordHash, role, isActive: isActive ?? true }).returning();
+        return { id: u.id, email: u.email };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+    if (action === 'ADMIN_UPDATE_USER') {
+      needAdmin();
+      const { userId, name, email, role, isActive } = body;
+      if (!userId) return badRequest('userId wajib diisi');
+      if (userId === session.id && (role !== 'ADMIN' || isActive === false)) throw new Error('Tidak boleh menurunkan role atau menonaktifkan akun sendiri');
+      const result = await db.transaction(async (tx) => {
+        const [u] = await tx.select().from(users).where(eq(users.id, userId));
+        if (!u) throw new Error('User tidak ditemukan');
+        if (u.id === session.id && (role !== 'ADMIN' || isActive === false)) throw new Error('Tidak boleh menurunkan role atau menonaktifkan akun sendiri');
+        await tx.update(users).set({ name: name ?? u.name, email: email ? String(email).toLowerCase() : u.email, role: role ?? u.role, isActive: typeof isActive === 'boolean' ? isActive : u.isActive }).where(eq(users.id, userId));
+        return { ok: true };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+    if (action === 'ADMIN_RESET_PASSWORD') {
+      needAdmin();
+      const { userId, newPassword } = body;
+      if (!userId || !newPassword) return badRequest('userId dan newPassword wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [u] = await tx.select().from(users).where(eq(users.id, userId));
+        if (!u) throw new Error('User tidak ditemukan');
+        const passwordHash = await hashPassword(String(newPassword));
+        await tx.update(users).set({ passwordHash }).where(eq(users.id, userId));
+        return { ok: true };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+    if (action === 'ADMIN_DELETE_USER') {
+      needAdmin();
+      const { userId } = body;
+      if (!userId) return badRequest('userId wajib diisi');
+      if (userId === session.id) throw new Error('Tidak bisa menghapus akun sendiri');
+      const result = await db.transaction(async (tx) => {
+        const refs = await Promise.all([
+          tx.select({id: productionTasks.id}).from(productionTasks).where(eq(productionTasks.operatorId, userId)).limit(1),
+          tx.select({id: productionTasks.id}).from(productionTasks).where(eq(productionTasks.assignedBy, userId)).limit(1),
+          tx.select({id: jurnalUmum.id}).from(jurnalUmum).where(eq(jurnalUmum.createdBy, userId)).limit(1),
+          tx.select({id: invoices.id}).from(invoices).where(eq(invoices.issuedBy, userId)).limit(1),
+          tx.select({id: inventoryLedger.id}).from(inventoryLedger).where(eq(inventoryLedger.createdBy, userId)).limit(1),
+          tx.select({id: stockOpnames.id}).from(stockOpnames).where(eq(stockOpnames.createdBy, userId)).limit(1),
+          tx.select({id: stockOpnames.id}).from(stockOpnames).where(eq(stockOpnames.approvedBy, userId)).limit(1),
+        ]);
+        if (refs.some(r => r.length > 0)) throw new Error('User sudah terikat histori transaksi. Gunakan nonaktifkan (isActive=false), bukan hapus.');
+        await tx.delete(users).where(eq(users.id, userId));
+        return { ok: true };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+    if (action === 'ADMIN_CREATE_BAHAN') {
+      needAdmin();
+      const { skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost, initialStock } = body;
+      if (!skuCode || !name || !category || !unit) return badRequest('skuCode,name,category,unit wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [b] = await tx.insert(masterBahan).values({ skuCode, name, category, unit, rackLocation: rackLocation || null, minStockThreshold: String(Number(minStockThreshold||0)), movingAvgCost: String(Number(movingAvgCost||0)), currentStock: String(Number(initialStock||0)) }).returning();
+        const initQty = Number(initialStock||0); const initCost = Number(movingAvgCost||0);
+        if (initQty > 0) {
+          await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:b.id, movementType:'SALDO_AWAL', referenceNo:"INIT-" + b.skuCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(initCost.toFixed(2)), totalValue:String((initQty*initCost).toFixed(2)), createdBy: session.id });
+        }
+        return b;
+      });
+      return NextResponse.json({ success:true, bahan: result });
+    }
+    if (action === 'ADMIN_UPDATE_BAHAN') {
+      needAdmin();
+      const { bahanId, skuCode, name, category, unit, rackLocation, minStockThreshold, movingAvgCost } = body;
+      if (!bahanId) return badRequest('bahanId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [b] = await tx.select().from(masterBahan).where(eq(masterBahan.id,bahanId)); if(!b) throw new Error('Bahan tidak ditemukan');
+        await tx.update(masterBahan).set({ skuCode: skuCode ?? b.skuCode, name: name ?? b.name, category: category ?? b.category, unit: unit ?? b.unit, rackLocation: rackLocation ?? b.rackLocation, minStockThreshold: minStockThreshold!=null?String(Number(minStockThreshold)):b.minStockThreshold, movingAvgCost: movingAvgCost!=null?String(Number(movingAvgCost)):b.movingAvgCost }).where(eq(masterBahan.id,bahanId));
+        return {ok:true};
+      });
+      return NextResponse.json({ success:true, ...result });
+    }
+    if (action === 'ADMIN_OVERRIDE_BAHAN_STOCK') {
+      needAdmin();
+      const { bahanId, newStock, newAvgCost, reason } = body;
+      if (!bahanId || newStock==null) return badRequest('bahanId dan newStock wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [b] = await tx.select().from(masterBahan).where(eq(masterBahan.id,bahanId)); if(!b) throw new Error('Bahan tidak ditemukan');
+        const old = Number(b.currentStock); const next = Number(newStock); const diff = next - old; const unitCost = Number(newAvgCost ?? b.movingAvgCost);
+        await tx.update(masterBahan).set({ currentStock: String(next.toFixed(2)), movingAvgCost: String(unitCost.toFixed(2)) }).where(eq(masterBahan.id,bahanId));
+        const ref = 'ADJ-ADMIN-' + Date.now().toString().slice(-8);
+        await tx.insert(inventoryLedger).values({ itemType:'RAW_MATERIAL', bahanId:b.id, movementType:'ADJUSTMENT_SO', referenceNo:ref, qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(next.toFixed(2)), unitCost:String(unitCost.toFixed(2)), totalValue:String((Math.abs(diff)*unitCost).toFixed(2)), createdBy: session.id });
+        return {ok:true, ref, diff};
+      });
+      return NextResponse.json({ success:true, ...result });
+    }
+    if (action === 'ADMIN_DELETE_BAHAN') {
+      needAdmin();
+      const { bahanId } = body; if(!bahanId) return badRequest('bahanId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const bomRef = await tx.select({id: masterStandarProduk.id}).from(masterStandarProduk).where(eq(masterStandarProduk.bahanId,bahanId)).limit(1);
+        const ledgerRef = await tx.select({id: inventoryLedger.id}).from(inventoryLedger).where(eq(inventoryLedger.bahanId,bahanId)).limit(1);
+        const soRef = await tx.select({id: stockOpnameItems.id}).from(stockOpnameItems).where(eq(stockOpnameItems.bahanId,bahanId)).limit(1);
+        if (bomRef.length||ledgerRef.length||soRef.length) throw new Error('Bahan sudah terpakai (BOM/ledger/SO). Hapus ditolak demi integritas data.');
+        await tx.delete(masterBahan).where(eq(masterBahan.id,bahanId));
+        return {ok:true};
+      });
+      return NextResponse.json({ success:true, ...result });
+    }
+    if (action === 'ADMIN_CREATE_PRODUK') {
+      needAdmin();
+      const { productCode,name,unit,baseSellingPrice,defaultSpecs,currentStock } = body;
+      if(!productCode||!name||!unit) return badRequest('productCode,name,unit wajib diisi');
+      const result = await db.transaction(async (tx)=>{ const [p]=await tx.insert(masterProduk).values({ productCode,name,unit,baseSellingPrice:String(Number(baseSellingPrice||0)), defaultSpecs: defaultSpecs||{}, currentStock:String(Number(currentStock||0)) }).returning(); return p; });
+      return NextResponse.json({success:true, produk:result});
+    }
+    if (action === 'ADMIN_UPDATE_PRODUK') {
+      needAdmin();
+      const { produkId,productCode,name,unit,baseSellingPrice,defaultSpecs,currentStock } = body;
+      if(!produkId) return badRequest('produkId wajib diisi');
+      const result = await db.transaction(async (tx)=>{ const [p]=await tx.select().from(masterProduk).where(eq(masterProduk.id,produkId)); if(!p) throw new Error('Produk tidak ditemukan');
+        await tx.update(masterProduk).set({ productCode:productCode??p.productCode,name:name??p.name,unit:unit??p.unit,baseSellingPrice:baseSellingPrice!=null?String(Number(baseSellingPrice)):p.baseSellingPrice, defaultSpecs: defaultSpecs ?? p.defaultSpecs, currentStock: currentStock!=null?String(Number(currentStock)):p.currentStock }).where(eq(masterProduk.id,produkId)); return {ok:true}; });
+      return NextResponse.json({success:true,...result});
+    }
+    if (action === 'ADMIN_DELETE_PRODUK') {
+      needAdmin();
+      const { produkId } = body; if(!produkId) return badRequest('produkId wajib diisi');
+      const result = await db.transaction(async (tx)=>{
+        const refs = await Promise.all([
+          tx.select({id:wmsOrders.id}).from(wmsOrders).where(eq(wmsOrders.produkId,produkId)).limit(1),
+          tx.select({id:inventoryLedger.id}).from(inventoryLedger).where(eq(inventoryLedger.produkId,produkId)).limit(1),
+          tx.select({id:stockOpnameItems.id}).from(stockOpnameItems).where(eq(stockOpnameItems.produkId,produkId)).limit(1),
+        ]);
+        if (refs.some(r=>r.length>0)) throw new Error('Produk sudah dipakai transaksi/order/ledger. Hapus ditolak.');
+        await tx.delete(masterStandarProduk).where(eq(masterStandarProduk.productId,produkId));
+        await tx.delete(masterProduk).where(eq(masterProduk.id,produkId));
+        return {ok:true};
+      });
+      return NextResponse.json({success:true,...result});
+    }
+    if (action === 'ADMIN_UPSERT_BOM') {
+      needAdmin();
+      const { productId,bahanId,qtyPerUnit,wasteAllowancePct,bomId } = body;
+      if(!productId||!bahanId||qtyPerUnit==null) return badRequest('productId,bahanId,qtyPerUnit wajib diisi');
+      const result = await db.transaction(async (tx)=>{
+        if (bomId) { await tx.update(masterStandarProduk).set({ productId,bahanId,qtyPerUnit:String(Number(qtyPerUnit)), wasteAllowancePct:String(Number(wasteAllowancePct||0)) }).where(eq(masterStandarProduk.id,bomId)); return {ok:true,mode:'update'}; }
+        const existing = await tx.select().from(masterStandarProduk).where(and(eq(masterStandarProduk.productId,productId), eq(masterStandarProduk.bahanId,bahanId)));
+        if (existing.length) { await tx.update(masterStandarProduk).set({ qtyPerUnit:String(Number(qtyPerUnit)), wasteAllowancePct:String(Number(wasteAllowancePct||0)) }).where(eq(masterStandarProduk.id, existing[0].id)); return {ok:true,mode:'updated'}; }
+        await tx.insert(masterStandarProduk).values({ productId,bahanId,qtyPerUnit:String(Number(qtyPerUnit)), wasteAllowancePct:String(Number(wasteAllowancePct||0)) });
+        return {ok:true,mode:'insert'};
+      });
+      return NextResponse.json({success:true,...result});
+    }
+    if (action === 'ADMIN_DELETE_BOM') {
+      needAdmin();
+      const { bomId } = body; if(!bomId) return badRequest('bomId wajib diisi');
+      await db.transaction(async (tx)=>{ await tx.delete(masterStandarProduk).where(eq(masterStandarProduk.id,bomId)); });
+      return NextResponse.json({success:true, ok:true});
+    }
+
+    if (action === 'ADMIN_CREATE_MACHINE') {
+      needAdmin();
+      const { machineCode,name,category,status } = body; if(!machineCode||!name||!category) return badRequest('machineCode,name,category wajib diisi');
+      const result = await db.transaction(async (tx)=>{ const [m]=await tx.insert(machines).values({machineCode,name,category,status: status||'IDLE'}).returning(); return m; });
+      return NextResponse.json({success:true,machine:result});
+    }
+    if (action === 'ADMIN_UPDATE_MACHINE') {
+      needAdmin();
+      const { machineId,machineCode,name,category,status } = body; if(!machineId) return badRequest('machineId wajib diisi');
+      await db.transaction(async (tx)=>{ const [m]=await tx.select().from(machines).where(eq(machines.id,machineId)); if(!m) throw new Error('Mesin tidak ditemukan'); await tx.update(machines).set({machineCode:machineCode??m.machineCode,name:name??m.name,category:category??m.category,status:status??m.status}).where(eq(machines.id,machineId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_MACHINE') {
+      needAdmin();
+      const { machineId } = body; if(!machineId) return badRequest('machineId wajib diisi');
+      await db.transaction(async (tx)=>{ const ref=await tx.select({id:productionTasks.id}).from(productionTasks).where(eq(productionTasks.machineId,machineId)).limit(1); if(ref.length) throw new Error('Mesin sudah dipakai task produksi. Hapus ditolak.'); await tx.delete(machines).where(eq(machines.id,machineId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+
+    if (action === 'ADMIN_CREATE_CUSTOMER') {
+      needAdmin();
+      const { customerCode,name,npwp,address,paymentTermsDays,isWmsEntity } = body; if(!customerCode||!name) return badRequest('customerCode,name wajib diisi');
+      await db.transaction(async (tx)=>{ await tx.insert(masterCustomer).values({customerCode,name,npwp:npwp||null,address:address||null,paymentTermsDays:Number(paymentTermsDays||30),isWmsEntity: !!isWmsEntity}); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_UPDATE_CUSTOMER') {
+      needAdmin();
+      const { customerId,customerCode,name,npwp,address,paymentTermsDays,isWmsEntity } = body; if(!customerId) return badRequest('customerId wajib diisi');
+      await db.transaction(async (tx)=>{ const [c]=await tx.select().from(masterCustomer).where(eq(masterCustomer.id,customerId)); if(!c) throw new Error('Customer tidak ditemukan'); await tx.update(masterCustomer).set({customerCode:customerCode??c.customerCode,name:name??c.name,npwp:npwp??c.npwp,address:address??c.address,paymentTermsDays:paymentTermsDays!=null?Number(paymentTermsDays):c.paymentTermsDays,isWmsEntity: typeof isWmsEntity==='boolean'?isWmsEntity:c.isWmsEntity}).where(eq(masterCustomer.id,customerId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_CUSTOMER') {
+      needAdmin();
+      const { customerId } = body; if(!customerId) return badRequest('customerId wajib diisi');
+      await db.transaction(async (tx)=>{ const ref=await tx.select({id:wmsOrders.id}).from(wmsOrders).where(eq(wmsOrders.customerId,customerId)).limit(1); if(ref.length) throw new Error('Customer sudah dipakai order. Hapus ditolak.'); await tx.delete(masterCustomer).where(eq(masterCustomer.id,customerId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+
+    if (action === 'ADMIN_CREATE_SUPPLIER') {
+      needAdmin();
+      const { supplierCode,name,npwp,phone,paymentTermsDays } = body; if(!supplierCode||!name) return badRequest('supplierCode,name wajib diisi');
+      await db.transaction(async (tx)=>{ await tx.insert(masterSupplier).values({supplierCode,name,npwp:npwp||null,phone:phone||null,paymentTermsDays:Number(paymentTermsDays||30)}); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_UPDATE_SUPPLIER') {
+      needAdmin();
+      const { supplierId,supplierCode,name,npwp,phone,paymentTermsDays } = body; if(!supplierId) return badRequest('supplierId wajib diisi');
+      await db.transaction(async (tx)=>{ const [s]=await tx.select().from(masterSupplier).where(eq(masterSupplier.id,supplierId)); if(!s) throw new Error('Supplier tidak ditemukan'); await tx.update(masterSupplier).set({supplierCode:supplierCode??s.supplierCode,name:name??s.name,npwp:npwp??s.npwp,phone:phone??s.phone,paymentTermsDays:paymentTermsDays!=null?Number(paymentTermsDays):s.paymentTermsDays}).where(eq(masterSupplier.id,supplierId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_SUPPLIER') {
+      needAdmin();
+      const { supplierId } = body; if(!supplierId) return badRequest('supplierId wajib diisi');
+      await db.transaction(async (tx)=>{ const ref=await tx.select({id:pembelian.id}).from(pembelian).where(eq(pembelian.supplierId,supplierId)).limit(1); if(ref.length) throw new Error('Supplier sudah dipakai pembelian. Hapus ditolak.'); await tx.delete(masterSupplier).where(eq(masterSupplier.id,supplierId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+
+    if (action === 'ADMIN_CREATE_COA') {
+      needAdmin();
+      const { accountCode,accountName,accountType,normalBalance,isActive } = body; if(!accountCode||!accountName||!accountType||!normalBalance) return badRequest('accountCode,accountName,accountType,normalBalance wajib diisi');
+      await db.transaction(async (tx)=>{ await tx.insert(coa).values({accountCode,accountName,accountType,normalBalance,isActive: isActive ?? true}); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_UPDATE_COA') {
+      needAdmin();
+      const { coaId,accountCode,accountName,accountType,normalBalance,isActive } = body; if(!coaId) return badRequest('coaId wajib diisi');
+      await db.transaction(async (tx)=>{ const [c]=await tx.select().from(coa).where(eq(coa.id,coaId)); if(!c) throw new Error('COA tidak ditemukan'); await tx.update(coa).set({accountCode:accountCode??c.accountCode,accountName:accountName??c.accountName,accountType:accountType??c.accountType,normalBalance:normalBalance??c.normalBalance,isActive: typeof isActive==='boolean'?isActive:c.isActive}).where(eq(coa.id,coaId)); });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_COA') {
+      needAdmin();
+      const { coaId } = body; if(!coaId) return badRequest('coaId wajib diisi');
+      await db.transaction(async (tx)=>{ const refs=await Promise.all([tx.select({id:jurnalUmum.id}).from(jurnalUmum).where(eq(jurnalUmum.coaId,coaId)).limit(1), tx.select({id:cashTransactions.id}).from(cashTransactions).where(eq(cashTransactions.coaCashId,coaId)).limit(1), tx.select({id:cashTransactions.id}).from(cashTransactions).where(eq(cashTransactions.coaContraId,coaId)).limit(1)]); if(refs.some(r=>r.length>0)) throw new Error('COA sudah dipakai jurnal/kas. Hapus ditolak, gunakan nonaktifkan (isActive=false).'); await tx.delete(coa).where(eq(coa.id,coaId)); });
+      return NextResponse.json({success:true,ok:true});
+    }    if (action === 'ADMIN_DELETE_JOURNAL') {
+      needAdmin();
+      const { journalId, journalNo } = body;
+      if(!journalId && !journalNo) return badRequest('journalId atau journalNo wajib diisi');
+      await db.transaction(async (tx)=>{
+        if (journalId) await tx.delete(jurnalUmum).where(eq(jurnalUmum.id,journalId));
+        else await tx.delete(jurnalUmum).where(eq(jurnalUmum.journalNo,journalNo));
+      });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_INVOICE') {
+      needAdmin();
+      const { invoiceId } = body; if(!invoiceId) return badRequest('invoiceId wajib diisi');
+      await db.transaction(async (tx)=>{
+        const [inv] = await tx.select().from(invoices).where(eq(invoices.id,invoiceId)); if(!inv) throw new Error('Invoice tidak ditemukan');
+        // reverse OUT_DELIVERY ledger for this invoice ref (best-effort)
+        const ledgers = await tx.select().from(inventoryLedger).where(eq(inventoryLedger.referenceNo, inv.invoiceNumber));
+        for (const l of ledgers) {
+          if (l.movementType === 'OUT_DELIVERY' && l.produkId) {
+            const [p] = await tx.select().from(masterProduk).where(eq(masterProduk.id,l.produkId));
+            if (p) {
+              const restored = Number(p.currentStock) + Number(l.qtyOut||0);
+              await tx.update(masterProduk).set({ currentStock: String(restored.toFixed(2)) }).where(eq(masterProduk.id,p.id));
+            }
+          }
+        }
+        await tx.delete(inventoryLedger).where(eq(inventoryLedger.referenceNo, inv.invoiceNumber));
+        await tx.delete(jurnalUmum).where(eq(jurnalUmum.referenceNo, inv.invoiceNumber));
+        await tx.delete(cashTransactions).where(eq(cashTransactions.invoiceId, invoiceId));
+        await tx.delete(invoices).where(eq(invoices.id,invoiceId));
+        await tx.update(wmsOrders).set({ billingStatus:'READY_TO_BILL' }).where(eq(wmsOrders.id, inv.orderId));
+      });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_PURCHASE') {
+      needAdmin();
+      const { pembelianId } = body; if(!pembelianId) return badRequest('pembelianId wajib diisi');
+      await db.transaction(async (tx)=>{
+        const [p] = await tx.select().from(pembelian).where(eq(pembelian.id,pembelianId)); if(!p) throw new Error('Pembelian tidak ditemukan');
+        const ledgers = await tx.select().from(inventoryLedger).where(eq(inventoryLedger.referenceNo,p.purchaseNo));
+        for (const l of ledgers) {
+          if (l.movementType==='IN_PURCHASE' && l.bahanId) {
+            const [b] = await tx.select().from(masterBahan).where(eq(masterBahan.id,l.bahanId));
+            if (b) {
+              const newStock = Number(b.currentStock) - Number(l.qtyIn||0);
+              await tx.update(masterBahan).set({ currentStock: String(newStock.toFixed(2)) }).where(eq(masterBahan.id,b.id));
+            }
+          }
+        }
+        await tx.delete(inventoryLedger).where(eq(inventoryLedger.referenceNo,p.purchaseNo));
+        await tx.delete(jurnalUmum).where(eq(jurnalUmum.referenceNo,p.purchaseNo));
+        await tx.delete(cashTransactions).where(eq(cashTransactions.pembelianId,pembelianId));
+        await tx.delete(pembelian).where(eq(pembelian.id,pembelianId));
+      });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_ORDER') {
+      needAdmin();
+      const { orderId } = body; if(!orderId) return badRequest('orderId wajib diisi');
+      await db.transaction(async (tx)=>{
+        const [o] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id,orderId)); if(!o) throw new Error('Order tidak ditemukan');
+        const invs = await tx.select().from(invoices).where(eq(invoices.orderId,orderId));
+        for (const inv of invs) {
+          await tx.delete(cashTransactions).where(eq(cashTransactions.invoiceId,inv.id));
+          await tx.delete(jurnalUmum).where(eq(jurnalUmum.referenceNo,inv.invoiceNumber));
+          await tx.delete(inventoryLedger).where(eq(inventoryLedger.referenceNo,inv.invoiceNumber));
+        }
+        await tx.delete(invoices).where(eq(invoices.orderId,orderId));
+        await tx.delete(jurnalUmum).where(eq(jurnalUmum.referenceNo,o.wmsPoNumber));
+        await tx.delete(inventoryLedger).where(eq(inventoryLedger.orderId,orderId));
+        await tx.delete(wipValuations).where(eq(wipValuations.orderId,orderId));
+        await tx.delete(productionTasks).where(eq(productionTasks.orderId,orderId));
+        await tx.delete(wmsOrders).where(eq(wmsOrders.id,orderId));
+      });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_SO') {
+      needAdmin();
+      const { soId } = body; if(!soId) return badRequest('soId wajib diisi');
+      await db.transaction(async (tx)=>{
+        const [so] = await tx.select().from(stockOpnames).where(eq(stockOpnames.id,soId)); if(!so) throw new Error('SO tidak ditemukan');
+        // best-effort: delete journals/ledger by soNumber (does not auto-reverse stock)
+        await tx.delete(jurnalUmum).where(eq(jurnalUmum.referenceNo,so.soNumber));
+        await tx.delete(inventoryLedger).where(eq(inventoryLedger.referenceNo,so.soNumber));
+        await tx.delete(stockOpnameItems).where(eq(stockOpnameItems.soId,soId));
+        await tx.delete(stockOpnames).where(eq(stockOpnames.id,soId));
+      });
+      return NextResponse.json({success:true,ok:true});
+    }
+    if (action === 'ADMIN_DELETE_WEBHOOK_LOGS') {
+      needAdmin();
+      const { olderThanDays } = body;
+      await db.transaction(async (tx)=>{
+        if (olderThanDays) {
+          const cutoff = new Date(Date.now() - Number(olderThanDays)*86400000);
+          // delete older logs via raw-ish approach: fetch ids then delete
+          const all = await tx.select().from(webhookLogs);
+          const ids = all.filter((l:any)=> new Date(l.createdAt) < cutoff).map((l:any)=>l.id);
+          for (const id of ids) await tx.delete(webhookLogs).where(eq(webhookLogs.id,id));
+        } else {
+          await tx.delete(webhookLogs);
+        }
+      });
+      return NextResponse.json({success:true,ok:true});
+    }    return badRequest('Unknown action');
   } catch (error: any) {
     const msg = error?.message || 'Terjadi kesalahan';
     const status = msg === 'UNAUTHORIZED' ? 401 : 400;
     return NextResponse.json({ error: msg }, { status });
   }
 }
+
+
+
+
+
+
+
+

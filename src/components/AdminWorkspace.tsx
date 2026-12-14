@@ -1,32 +1,215 @@
 ﻿'use client';
-import React from 'react';
-function fmt(n:any){return Number(n||0).toLocaleString('id-ID');}
+import React, { useMemo, useState } from 'react';
 
-export default function AdminWorkspace({menu,data,session,runAction,busy}:any){
-  const users=data.users||[]; const bahan=data.bahan||[]; const produk=data.produk||[]; const bom=data.bom||[]; const machines=data.machines||[]; const coa=data.coa||[]; const logs=data.webhookLogs||[]; const customers=data.customers||[]; const suppliers=data.suppliers||[];
+function fmt(n: any) { return Number(n || 0).toLocaleString('id-ID'); }
+function download(name: string, content: string, type: string) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+}
+function toCsv(rows: any[]) {
+  if (!rows.length) return '';
+  const keys = Object.keys(rows[0]);
+  const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  return [keys.join(','), ...rows.map(r => keys.map(k => esc(r[k])).join(','))].join('\n');
+}
 
-  if(menu==='users'){
-    return <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Manajemen User (RBAC)</h3><p className="text-sm text-slate-500 mb-4">Akun role aktif. Password di-seed dengan bcrypt. (CRUD user lanjutan dapat ditambahkan di fase berikutnya.)</p><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Nama</th><th className="p-2 text-left">Email</th><th className="p-2 text-left">Role</th><th className="p-2 text-left">Status</th></tr></thead><tbody className="divide-y">{users.map((u:any)=>(<tr key={u.id}><td className="p-2 font-medium">{u.name}</td><td className="p-2 font-mono">{u.email}</td><td className="p-2"><span className="px-2 py-0.5 rounded bg-slate-100 font-semibold">{u.role}</span></td><td className="p-2">{u.isActive?'AKTIF':'NONAKTIF'}</td></tr>))}</tbody></table></div></div>;
-  }
+export default function AdminWorkspace({ menu, data, session, runAction, busy }: any) {
+  const users = data.users || []; const bahan = data.bahan || []; const produk = data.produk || []; const bom = data.bom || []; const machines = data.machines || [];
+  const coa = data.coa || []; const logs = data.webhookLogs || []; const customers = data.customers || []; const suppliers = data.suppliers || [];
+  const orders = data.orders || []; const sos = data.stockOpnames || []; const jurnal = data.jurnal || []; const invoices = data.invoices || []; const purchases = data.purchases || [];
 
-  if(menu==='master'){
-    return <div className="space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Master Bahan Baku</h3><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">SKU</th><th className="p-2 text-left">Nama</th><th className="p-2 text-left">Kategori</th><th className="p-2 text-left">Rak</th><th className="p-2 text-right">Stok</th><th className="p-2 text-right">Min</th><th className="p-2 text-right">HPP Avg</th></tr></thead><tbody className="divide-y">{bahan.map((b:any)=>(<tr key={b.id}><td className="p-2 font-mono">{b.skuCode}</td><td className="p-2">{b.name}</td><td className="p-2">{b.category}</td><td className="p-2">{b.rackLocation||'-'}</td><td className="p-2 text-right font-semibold">{fmt(b.currentStock)} {b.unit}</td><td className="p-2 text-right">{fmt(b.minStockThreshold)}</td><td className="p-2 text-right">Rp {fmt(b.movingAvgCost)}</td></tr>))}</tbody></table></div></div>
-      <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Master Produk & BOM</h3>{produk.map((p:any)=>{ const lines=bom.filter((x:any)=>x.productId===p.id); return <div key={p.id} className="border border-slate-200 rounded-lg p-3 mb-3"><div className="font-semibold">{p.productCode} — {p.name}</div><div className="text-xs text-slate-500 mb-2">Harga jual: Rp {fmt(p.baseSellingPrice)} / {p.unit} • Stok FG: {fmt(p.currentStock)}</div><div className="text-xs font-semibold mb-1">BOM:</div>{lines.length===0?<div className="text-xs text-slate-500">Belum ada BOM.</div>:<ul className="text-xs space-y-1">{lines.map((l:any)=>{const mat=bahan.find((b:any)=>b.id===l.bahanId); return <li key={l.id} className="flex justify-between border-b border-slate-100 pb-1"><span>{mat?.name||l.bahanId}</span><span>Qty/Unit: {l.qtyPerUnit} • Waste: {l.wasteAllowancePct}%</span></li>;})}</ul>}</div>;})}</div>
-      <div className="grid md:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Master Mesin</h3><div className="space-y-2">{machines.map((m:any)=>(<div key={m.id} className="flex items-center justify-between border border-slate-100 rounded-lg p-2 text-sm"><div><div className="font-medium">{m.name}</div><div className="text-xs text-slate-500">{m.machineCode} • {m.category}</div></div><span className="text-xs font-semibold px-2 py-1 rounded bg-slate-100">{m.status}</span></div>))}</div></div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Customer & Supplier</h3><div className="text-xs font-semibold mb-1">Customer</div>{customers.map((c:any)=>(<div key={c.id} className="text-sm border-b border-slate-100 py-1">{c.customerCode} — {c.name}</div>))}<div className="text-xs font-semibold mt-3 mb-1">Supplier</div>{suppliers.map((s:any)=>(<div key={s.id} className="text-sm border-b border-slate-100 py-1">{s.supplierCode} — {s.name}</div>))}</div>
+  const [masterTab, setMasterTab] = useState<'bahan'|'produk'|'mesin'|'cs'>('bahan');
+  const [modal, setModal] = useState<any>(null); // {type, mode, row}
+  const [form, setForm] = useState<any>({});
+
+  const open = (type: string, mode: 'create'|'edit', row?: any) => { setModal({ type, mode, row }); setForm(row ? { ...row } : {}); };
+  const close = () => { setModal(null); setForm({}); };
+  const submit = async (action: string, payload: any) => { await runAction({ action, ...payload }); close(); };
+  const confirmDo = async (msg: string, action: string, payload: any) => { if (confirm(msg)) await runAction({ action, ...payload }); };
+
+  const exportAllJson = () => download(`mpress-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(data, null, 2), 'application/json');
+  const exportCsv = (name: string, rows: any[]) => download(name, toCsv(rows), 'text/csv');
+
+  const Modal = ({ title, children }: any) => !modal ? null : (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={close}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={close} className="px-2 py-1 text-slate-500">✕</button></div>
+        {children}
       </div>
+    </div>
+  );
+  const Input = ({label, ...props}: any) => (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><input {...props} className={`mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm ${props.className||''}`} /></label>);
+  const Select = ({label, children, ...props}: any) => (<label className="block text-sm"><span className="text-slate-600 text-xs font-medium">{label}</span><select {...props} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">{children}</select></label>);
+
+  const HeaderActions = () => (
+    <div className="flex flex-wrap gap-2">
+      <button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Download Backup (JSON)</button>
+      <button onClick={() => exportCsv('users.csv', users)} className="px-3 py-2 rounded-lg bg-slate-100 text-slate-800 text-xs font-semibold">Export CSV (tab aktif)</button>
+    </div>
+  );
+  if (menu === 'users') {
+    return <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div><h3 className="font-bold">Manajemen User (Super Admin)</h3><p className="text-sm text-slate-500">Tambah, edit, reset password, aktif/nonaktifkan, hapus user (dengan proteksi FK & akun sendiri).</p></div>
+        <div className="flex gap-2"><button onClick={() => exportCsv('users.csv', users)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export CSV</button><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-200 text-xs font-semibold">Backup JSON</button><button onClick={() => { open('user','create'); setForm({ role:'OPERATOR', isActive:true }); }} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah User</button></div>
+      </div>
+      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Nama</th><th className="p-2 text-left">Email</th><th className="p-2 text-left">Role</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Aksi</th></tr></thead><tbody className="divide-y">{users.map((u:any)=>(<tr key={u.id}><td className="p-2 font-medium">{u.name}{u.id===session?.id && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">Akun Anda</span>}</td><td className="p-2 font-mono">{u.email}</td><td className="p-2">{u.role}</td><td className="p-2">{u.isActive?'AKTIF':'NONAKTIF'}</td><td className="p-2"><div className="flex flex-wrap gap-1"><button onClick={()=>open('user','edit',u)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>{ const np = prompt('Password baru untuk '+u.email+':'); if(np) submit('ADMIN_RESET_PASSWORD',{userId:u.id,newPassword:np}); }} className="px-2 py-1 rounded bg-amber-50 text-amber-700">Reset PW</button><button onClick={()=>submit('ADMIN_UPDATE_USER',{userId:u.id, isActive: !u.isActive, name:u.name, email:u.email, role:u.role})} className="px-2 py-1 rounded bg-slate-100">{u.isActive?'Nonaktifkan':'Aktifkan'}</button><button disabled={u.id===session?.id} onClick={()=>confirmDo('Hapus user '+u.email+'? (gagal jika ada histori transaksi)', 'ADMIN_DELETE_USER', {userId:u.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700 disabled:opacity-40">Hapus</button></div></td></tr>))}</tbody></table></div>
+
+      <Modal title={modal?.mode==='create'?'Tambah User':'Edit User'}>
+        {modal?.type==='user' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Nama" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Input label="Email" value={form.email||''} onChange={(e:any)=>setForm({...form,email:e.target.value})} />
+          {modal.mode==='create' && <Input label="Password" type="password" value={form.password||''} onChange={(e:any)=>setForm({...form,password:e.target.value})} />}
+          <Select label="Role" value={form.role||'OPERATOR'} onChange={(e:any)=>setForm({...form,role:e.target.value})}><option value="ADMIN">ADMIN</option><option value="HOD">HOD</option><option value="OPERATOR">OPERATOR</option><option value="FAT">FAT</option></Select>
+          <Select label="Status" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">AKTIF</option><option value="false">NONAKTIF</option></Select>
+          <div className="md:col-span-2 flex justify-end gap-2 mt-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=> modal.mode==='create' ? submit('ADMIN_CREATE_USER', form) : submit('ADMIN_UPDATE_USER', {userId: modal.row.id, ...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+      </Modal>
     </div>;
   }
+  if (menu === 'master') {
+    return <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div><h3 className="font-bold">Master Data (Super Admin)</h3><p className="text-sm text-slate-500">CRUD penuh bahan, produk & BOM, mesin, customer, supplier.</p></div>
+        <div className="flex gap-2 flex-wrap"><button onClick={()=>exportCsv(`master-${masterTab}.csv`, masterTab==='bahan'?bahan:masterTab==='produk'?produk:masterTab==='mesin'?machines:[...customers.map((c:any)=>({...c,_type:'CUSTOMER'})),...suppliers.map((s:any)=>({...s,_type:'SUPPLIER'}))])} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export CSV</button><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-200 text-xs font-semibold">Backup JSON</button></div>
+      </div>
+      <div className="flex gap-2 flex-wrap">{[['bahan','Bahan Baku'],['produk','Produk & BOM'],['mesin','Mesin'],['cs','Customer & Supplier']].map(([k,l]:any)=>(<button key={k} onClick={()=>setMasterTab(k)} className={`px-3 py-2 rounded-lg text-sm font-semibold ${masterTab===k?'bg-emerald-600 text-white':'bg-white border border-slate-200 text-slate-700'}`}>{l}</button>))}</div>
 
-  if(menu==='coa'){
-    return <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold mb-3">Master Chart of Accounts (COA)</h3><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Kode</th><th className="p-2 text-left">Nama Akun</th><th className="p-2 text-left">Tipe</th><th className="p-2 text-left">Saldo Normal</th><th className="p-2 text-left">Aktif</th></tr></thead><tbody className="divide-y">{coa.map((a:any)=>(<tr key={a.id}><td className="p-2 font-mono font-bold">{a.accountCode}</td><td className="p-2">{a.accountName}</td><td className="p-2">{a.accountType}</td><td className="p-2">{a.normalBalance}</td><td className="p-2">{a.isActive?'Ya':'Tidak'}</td></tr>))}</tbody></table></div></div>;
+      {masterTab==='bahan' && <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="flex justify-between items-center mb-3"><h4 className="font-bold">Master Bahan Baku</h4><button onClick={()=>{open('bahan','create'); setForm({category:'PAPER',unit:'Lembar',minStockThreshold:0,movingAvgCost:0,initialStock:0});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah Bahan</button></div>
+        <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">SKU</th><th className="p-2 text-left">Nama</th><th className="p-2">Kat</th><th className="p-2">Rak</th><th className="p-2 text-right">Stok</th><th className="p-2 text-right">Min</th><th className="p-2 text-right">HPP</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{bahan.map((b:any)=>(<tr key={b.id}><td className="p-2 font-mono">{b.skuCode}</td><td className="p-2">{b.name}</td><td className="p-2">{b.category}</td><td className="p-2">{b.rackLocation||'-'}</td><td className="p-2 text-right font-semibold">{fmt(b.currentStock)} {b.unit}</td><td className="p-2 text-right">{fmt(b.minStockThreshold)}</td><td className="p-2 text-right">Rp {fmt(b.movingAvgCost)}</td><td className="p-2"><div className="flex flex-wrap gap-1"><button onClick={()=>open('bahan','edit',b)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>{const ns=prompt('Stok baru untuk '+b.name, String(b.currentStock)); if(ns===null) return; const nc=prompt('HPP rata-rata baru', String(b.movingAvgCost)); if(nc===null) return; const reason=prompt('Alasan override stok/HPP:','Koreksi admin')||'Koreksi admin'; submit('ADMIN_OVERRIDE_BAHAN_STOCK',{bahanId:b.id,newStock:Number(ns),newAvgCost:Number(nc),reason});}} className="px-2 py-1 rounded bg-amber-50 text-amber-700">Override Stok/HPP</button><button onClick={()=>confirmDo('Hapus bahan '+b.name+'?', 'ADMIN_DELETE_BAHAN',{bahanId:b.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></td></tr>))}</tbody></table></div>
+      </div>}
+
+      {masterTab==='produk' && <div className="space-y-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <div className="flex justify-between items-center mb-3"><h4 className="font-bold">Master Produk</h4><button onClick={()=>{open('produk','create'); setForm({unit:'Buku',baseSellingPrice:0,currentStock:0,defaultSpecs:'{}'});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah Produk</button></div>
+          {produk.map((p:any)=>{ const lines=bom.filter((x:any)=>x.productId===p.id); return <div key={p.id} className="border border-slate-200 rounded-lg p-3 mb-3">
+            <div className="flex flex-wrap items-start justify-between gap-2"><div><div className="font-semibold">{p.productCode} — {p.name}</div><div className="text-xs text-slate-500">Harga jual: Rp {fmt(p.baseSellingPrice)} / {p.unit} • Stok FG: {fmt(p.currentStock)}</div></div><div className="flex gap-1"><button onClick={()=>open('produk','edit',{...p, defaultSpecs: JSON.stringify(p.defaultSpecs||{}, null, 2)})} className="px-2 py-1 rounded bg-blue-50 text-blue-700 text-xs">Edit</button><button onClick={()=>confirmDo('Hapus produk '+p.name+'?', 'ADMIN_DELETE_PRODUK',{produkId:p.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700 text-xs">Hapus</button><button onClick={()=>{open('bom','create'); setForm({productId:p.id,bahanId:bahan[0]?.id||'',qtyPerUnit:1,wasteAllowancePct:0});}} className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 text-xs">+ BOM</button></div></div>
+            <div className="mt-2 text-xs font-semibold">BOM:</div>
+            {lines.length===0 ? <div className="text-xs text-slate-500">Belum ada BOM.</div> : <div className="mt-1 space-y-1">{lines.map((l:any)=>{ const mat=bahan.find((b:any)=>b.id===l.bahanId); return <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1 text-xs"><span>{mat?.name||l.bahanId} — Qty/Unit: {l.qtyPerUnit} • Waste: {l.wasteAllowancePct}%</span><span className="flex gap-1"><button onClick={()=>open('bom','edit',{...l})} className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>confirmDo('Hapus baris BOM ini?','ADMIN_DELETE_BOM',{bomId:l.id})} className="px-2 py-0.5 rounded bg-rose-50 text-rose-700">Hapus</button></span></div>; })}</div>}
+          </div>; })}
+        </div>
+      </div>}
+
+      {masterTab==='mesin' && <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="flex justify-between items-center mb-3"><h4 className="font-bold">Master Mesin</h4><button onClick={()=>{open('machine','create'); setForm({category:'OFFSET',status:'IDLE'});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah Mesin</button></div>
+        <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Kode</th><th className="p-2 text-left">Nama</th><th className="p-2">Kategori</th><th className="p-2">Status</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{machines.map((m:any)=>(<tr key={m.id}><td className="p-2 font-mono">{m.machineCode}</td><td className="p-2">{m.name}</td><td className="p-2">{m.category}</td><td className="p-2">{m.status}</td><td className="p-2"><div className="flex gap-1"><button onClick={()=>open('machine','edit',m)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>confirmDo('Hapus mesin '+m.name+'?','ADMIN_DELETE_MACHINE',{machineId:m.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></td></tr>))}</tbody></table></div>
+      </div>}
+
+      {masterTab==='cs' && <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <div className="flex justify-between items-center mb-3"><h4 className="font-bold">Customer</h4><button onClick={()=>{open('customer','create'); setForm({paymentTermsDays:30,isWmsEntity:false});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah</button></div>
+          <div className="space-y-2">{customers.map((c:any)=>(<div key={c.id} className="border border-slate-100 rounded-lg p-2 text-sm flex items-start justify-between gap-2"><div><div className="font-medium">{c.customerCode} — {c.name}</div><div className="text-xs text-slate-500">{c.address||'-'} • {c.paymentTermsDays} hari</div></div><div className="flex gap-1 text-xs"><button onClick={()=>open('customer','edit',c)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>confirmDo('Hapus customer '+c.name+'?','ADMIN_DELETE_CUSTOMER',{customerId:c.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></div>))}</div>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <div className="flex justify-between items-center mb-3"><h4 className="font-bold">Supplier</h4><button onClick={()=>{open('supplier','create'); setForm({paymentTermsDays:30});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah</button></div>
+          <div className="space-y-2">{suppliers.map((s:any)=>(<div key={s.id} className="border border-slate-100 rounded-lg p-2 text-sm flex items-start justify-between gap-2"><div><div className="font-medium">{s.supplierCode} — {s.name}</div><div className="text-xs text-slate-500">{s.phone||'-'} • {s.paymentTermsDays} hari</div></div><div className="flex gap-1 text-xs"><button onClick={()=>open('supplier','edit',s)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>confirmDo('Hapus supplier '+s.name+'?','ADMIN_DELETE_SUPPLIER',{supplierId:s.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></div>))}</div>
+        </div>
+      </div>}
+
+      <Modal title={`${modal?.mode==='create'?'Tambah':'Edit'} ${modal?.type||''}`}>
+        {modal?.type==='bahan' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="SKU Code" value={form.skuCode||''} onChange={(e:any)=>setForm({...form,skuCode:e.target.value})} />
+          <Input label="Nama Bahan" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Select label="Kategori" value={form.category||'PAPER'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="PAPER">PAPER</option><option value="INK">INK</option><option value="PLATE">PLATE</option><option value="LAMINATION">LAMINATION</option><option value="CONSUMABLE">CONSUMABLE</option></Select>
+          <Input label="Satuan" value={form.unit||''} onChange={(e:any)=>setForm({...form,unit:e.target.value})} />
+          <Input label="Lokasi Rak" value={form.rackLocation||''} onChange={(e:any)=>setForm({...form,rackLocation:e.target.value})} />
+          <Input label="Min Stok" type="number" value={form.minStockThreshold ?? 0} onChange={(e:any)=>setForm({...form,minStockThreshold:e.target.value})} />
+          <Input label="HPP / Moving Avg Cost" type="number" value={form.movingAvgCost ?? 0} onChange={(e:any)=>setForm({...form,movingAvgCost:e.target.value})} />
+          {modal.mode==='create' && <Input label="Stok Awal" type="number" value={form.initialStock ?? 0} onChange={(e:any)=>setForm({...form,initialStock:e.target.value})} />}
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=> submit(modal.mode==='create'?'ADMIN_CREATE_BAHAN':'ADMIN_UPDATE_BAHAN', modal.mode==='create'?form:{bahanId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+        {modal?.type==='produk' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Kode Produk" value={form.productCode||''} onChange={(e:any)=>setForm({...form,productCode:e.target.value})} />
+          <Input label="Nama Produk" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Input label="Unit" value={form.unit||''} onChange={(e:any)=>setForm({...form,unit:e.target.value})} />
+          <Input label="Harga Jual Dasar" type="number" value={form.baseSellingPrice ?? 0} onChange={(e:any)=>setForm({...form,baseSellingPrice:e.target.value})} />
+          <Input label="Stok FG (opsional)" type="number" value={form.currentStock ?? 0} onChange={(e:any)=>setForm({...form,currentStock:e.target.value})} />
+          <label className="block text-sm md:col-span-2"><span className="text-slate-600 text-xs font-medium">Default Specs (JSON)</span><textarea value={form.defaultSpecs||'{}'} onChange={(e:any)=>setForm({...form,defaultSpecs:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm min-h-[90px] font-mono" /></label>
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>{ let specs={}; try{specs=JSON.parse(form.defaultSpecs||'{}');}catch{alert('JSON specs tidak valid'); return;} submit(modal.mode==='create'?'ADMIN_CREATE_PRODUK':'ADMIN_UPDATE_PRODUK', modal.mode==='create'?{...form,defaultSpecs:specs}:{produkId:modal.row.id,...form,defaultSpecs:specs}); }} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+        {modal?.type==='bom' && <div className="grid md:grid-cols-2 gap-3">
+          <Select label="Produk" value={form.productId||''} onChange={(e:any)=>setForm({...form,productId:e.target.value})}>{produk.map((p:any)=>(<option key={p.id} value={p.id}>{p.productCode} — {p.name}</option>))}</Select>
+          <Select label="Bahan" value={form.bahanId||''} onChange={(e:any)=>setForm({...form,bahanId:e.target.value})}>{bahan.map((b:any)=>(<option key={b.id} value={b.id}>{b.skuCode} — {b.name}</option>))}</Select>
+          <Input label="Qty per Unit" type="number" step="0.0001" value={form.qtyPerUnit ?? 0} onChange={(e:any)=>setForm({...form,qtyPerUnit:e.target.value})} />
+          <Input label="Waste Allowance %" type="number" step="0.01" value={form.wasteAllowancePct ?? 0} onChange={(e:any)=>setForm({...form,wasteAllowancePct:e.target.value})} />
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit('ADMIN_UPSERT_BOM',{...form,bomId: modal.mode==='edit'?modal.row.id:undefined})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan BOM</button></div>
+        </div>}
+        {modal?.type==='machine' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Kode Mesin" value={form.machineCode||''} onChange={(e:any)=>setForm({...form,machineCode:e.target.value})} />
+          <Input label="Nama Mesin" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Select label="Kategori" value={form.category||'OFFSET'} onChange={(e:any)=>setForm({...form,category:e.target.value})}><option value="OFFSET">OFFSET</option><option value="DIGITAL">DIGITAL</option><option value="FINISHING">FINISHING</option></Select>
+          <Select label="Status" value={form.status||'IDLE'} onChange={(e:any)=>setForm({...form,status:e.target.value})}><option value="IDLE">IDLE</option><option value="RUNNING">RUNNING</option><option value="MAINTENANCE">MAINTENANCE</option></Select>
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_MACHINE':'ADMIN_UPDATE_MACHINE', modal.mode==='create'?form:{machineId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+        {modal?.type==='customer' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Kode Customer" value={form.customerCode||''} onChange={(e:any)=>setForm({...form,customerCode:e.target.value})} />
+          <Input label="Nama" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Input label="NPWP" value={form.npwp||''} onChange={(e:any)=>setForm({...form,npwp:e.target.value})} />
+          <Input label="Alamat" value={form.address||''} onChange={(e:any)=>setForm({...form,address:e.target.value})} />
+          <Input label="Termin (hari)" type="number" value={form.paymentTermsDays ?? 30} onChange={(e:any)=>setForm({...form,paymentTermsDays:e.target.value})} />
+          <Select label="Entitas WMS" value={String(!!form.isWmsEntity)} onChange={(e:any)=>setForm({...form,isWmsEntity:e.target.value==='true'})}><option value="false">Tidak</option><option value="true">Ya</option></Select>
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_CUSTOMER':'ADMIN_UPDATE_CUSTOMER', modal.mode==='create'?form:{customerId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+        {modal?.type==='supplier' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Kode Supplier" value={form.supplierCode||''} onChange={(e:any)=>setForm({...form,supplierCode:e.target.value})} />
+          <Input label="Nama" value={form.name||''} onChange={(e:any)=>setForm({...form,name:e.target.value})} />
+          <Input label="NPWP" value={form.npwp||''} onChange={(e:any)=>setForm({...form,npwp:e.target.value})} />
+          <Input label="Telepon" value={form.phone||''} onChange={(e:any)=>setForm({...form,phone:e.target.value})} />
+          <Input label="Termin (hari)" type="number" value={form.paymentTermsDays ?? 30} onChange={(e:any)=>setForm({...form,paymentTermsDays:e.target.value})} />
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_SUPPLIER':'ADMIN_UPDATE_SUPPLIER', modal.mode==='create'?form:{supplierId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+      </Modal>
+    </div>;
   }
+  if (menu === 'coa') {
+    return <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div><h3 className="font-bold">Master COA & Koreksi Keuangan</h3><p className="text-sm text-slate-500">Kelola chart of accounts dan void/hapus transaksi salah input (Super Admin).</p></div>
+        <div className="flex gap-2"><button onClick={()=>exportCsv('coa.csv', coa)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export COA CSV</button><button onClick={()=>exportCsv('jurnal.csv', jurnal)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Jurnal CSV</button><button onClick={()=>{open('coa','create'); setForm({accountType:'ASSET',normalBalance:'DEBIT',isActive:true});}} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold">+ Tambah COA</button></div>
+      </div>
+      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Kode</th><th className="p-2 text-left">Nama</th><th className="p-2">Tipe</th><th className="p-2">Normal</th><th className="p-2">Aktif</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{coa.map((c:any)=>(<tr key={c.id}><td className="p-2 font-mono font-bold">{c.accountCode}</td><td className="p-2">{c.accountName}</td><td className="p-2">{c.accountType}</td><td className="p-2">{c.normalBalance}</td><td className="p-2">{c.isActive?'Ya':'Tidak'}</td><td className="p-2"><div className="flex gap-1 flex-wrap"><button onClick={()=>open('coa','edit',c)} className="px-2 py-1 rounded bg-blue-50 text-blue-700">Edit</button><button onClick={()=>submit('ADMIN_UPDATE_COA',{coaId:c.id,isActive:!c.isActive})} className="px-2 py-1 rounded bg-slate-100">{c.isActive?'Nonaktifkan':'Aktifkan'}</button><button onClick={()=>confirmDo('Hapus COA '+c.accountCode+'? (ditolak jika sudah dipakai jurnal/kas)', 'ADMIN_DELETE_COA',{coaId:c.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></div></td></tr>))}</tbody></table></div>
 
-  // webhook logs
+      <div className="bg-white rounded-xl border border-slate-200 p-4"><h4 className="font-bold mb-3">Audit & Void Transaksi Keuangan</h4>
+        <div className="space-y-4">
+          <div><div className="font-semibold text-sm mb-2">Invoice</div><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Invoice</th><th className="p-2 text-left">Order</th><th className="p-2 text-right">Total</th><th className="p-2 text-right">Dibayar</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{invoices.map((inv:any)=>{ const o=orders.find((x:any)=>x.id===inv.orderId); return <tr key={inv.id}><td className="p-2 font-mono">{inv.invoiceNumber}</td><td className="p-2">{o?.wmsPoNumber||'-'}</td><td className="p-2 text-right">Rp {fmt(inv.totalAmount)}</td><td className="p-2 text-right">Rp {fmt(inv.paidAmount)}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus/void invoice '+inv.invoiceNumber+'? Jurnal/ledger terkait invoice akan dihapus dan status order dikembalikan READY_TO_BILL.','ADMIN_DELETE_INVOICE',{invoiceId:inv.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus/Void</button></td></tr>;})}{invoices.length===0 && <tr><td className="p-3 text-slate-500" colSpan={5}>Belum ada invoice.</td></tr>}</tbody></table></div></div>
+          <div><div className="font-semibold text-sm mb-2">Pembelian</div><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">No</th><th className="p-2 text-left">Tanggal</th><th className="p-2 text-right">Total</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{purchases.map((p:any)=>(<tr key={p.id}><td className="p-2 font-mono">{p.purchaseNo}</td><td className="p-2">{p.purchaseDate}</td><td className="p-2 text-right">Rp {fmt(p.totalAmount)}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus pembelian '+p.purchaseNo+'? Stok/jurnal terkait akan di-rollback best-effort.','ADMIN_DELETE_PURCHASE',{pembelianId:p.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus/Void</button></td></tr>))}{purchases.length===0 && <tr><td className="p-3 text-slate-500" colSpan={4}>Belum ada pembelian.</td></tr>}</tbody></table></div></div>
+          <div><div className="font-semibold text-sm mb-2">Jurnal Umum (hapus per baris / koreksi)</div><div className="overflow-x-auto max-h-96"><table className="w-full text-xs"><thead className="bg-slate-50 sticky top-0"><tr><th className="p-2 text-left">Jurnal</th><th className="p-2 text-left">Ref</th><th className="p-2 text-left">Ket</th><th className="p-2 text-right">Dr</th><th className="p-2 text-right">Cr</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{jurnal.map((j:any)=>(<tr key={j.id}><td className="p-2 font-mono">{j.journalNo}</td><td className="p-2 font-mono">{j.referenceNo}</td><td className="p-2">{j.description}</td><td className="p-2 text-right">{Number(j.debit)>0?fmt(j.debit):'-'}</td><td className="p-2 text-right">{Number(j.credit)>0?fmt(j.credit):'-'}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus baris jurnal ini?','ADMIN_DELETE_JOURNAL',{journalId:j.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus</button></td></tr>))}</tbody></table></div></div>
+        </div>
+      </div>
+
+      <Modal title={`${modal?.mode==='create'?'Tambah':'Edit'} COA`}>
+        {modal?.type==='coa' && <div className="grid md:grid-cols-2 gap-3">
+          <Input label="Kode Akun" value={form.accountCode||''} onChange={(e:any)=>setForm({...form,accountCode:e.target.value})} />
+          <Input label="Nama Akun" value={form.accountName||''} onChange={(e:any)=>setForm({...form,accountName:e.target.value})} />
+          <Select label="Tipe" value={form.accountType||'ASSET'} onChange={(e:any)=>setForm({...form,accountType:e.target.value})}><option value="ASSET">ASSET</option><option value="LIABILITY">LIABILITY</option><option value="EQUITY">EQUITY</option><option value="REVENUE">REVENUE</option><option value="COGS">COGS</option><option value="EXPENSE">EXPENSE</option></Select>
+          <Select label="Saldo Normal" value={form.normalBalance||'DEBIT'} onChange={(e:any)=>setForm({...form,normalBalance:e.target.value})}><option value="DEBIT">DEBIT</option><option value="CREDIT">CREDIT</option></Select>
+          <Select label="Aktif" value={String(form.isActive ?? true)} onChange={(e:any)=>setForm({...form,isActive:e.target.value==='true'})}><option value="true">Aktif</option><option value="false">Nonaktif</option></Select>
+          <div className="md:col-span-2 flex justify-end gap-2"><button onClick={close} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={()=>submit(modal.mode==='create'?'ADMIN_CREATE_COA':'ADMIN_UPDATE_COA', modal.mode==='create'?form:{coaId:modal.row.id,...form})} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
+        </div>}
+      </Modal>
+    </div>;
+  }
+  // webhook / control tab
   return <div className="space-y-4">
-    <div className="bg-white rounded-xl border border-slate-200 p-4"><h3 className="font-bold">Log Integrasi Webhook WMS (Google Sheets ↔ M-PRESS)</h3><p className="text-sm text-slate-500 mt-1">Inbound menerima PO dari WMS. Outbound mencatat event status produksi/siap kirim/delivered. Retry otomatis/HTTP callback nyata ke URL GAS WMS dapat diaktifkan pada fase integrasi berikutnya (env WMS_WEBHOOK_URL).</p></div>
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Waktu</th><th className="p-2 text-left">Arah</th><th className="p-2 text-left">PO</th><th className="p-2 text-left">Event</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">HTTP</th><th className="p-2 text-left">Error</th></tr></thead><tbody className="divide-y">{logs.map((l:any)=>(<tr key={l.id}><td className="p-2 whitespace-nowrap">{new Date(l.createdAt).toLocaleString('id-ID')}</td><td className="p-2"><span className={`px-2 py-0.5 rounded font-semibold ${l.direction==='INBOUND'?'bg-blue-50 text-blue-700':'bg-purple-50 text-purple-700'}`}>{l.direction}</span></td><td className="p-2 font-mono">{l.wmsPoNumber||'-'}</td><td className="p-2">{l.eventType}</td><td className="p-2">{l.status}</td><td className="p-2">{l.httpCode||'-'}</td><td className="p-2 text-rose-600">{l.errorMessage||'-'}</td></tr>))}</tbody></table></div></div>
+    <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+      <div><h3 className="font-bold">Kontrol Order, SO & Log Sistem (Super Admin)</h3><p className="text-sm text-slate-500">Reset data uji, hapus order/SO, bersihkan webhook log, dan download backup.</p></div>
+      <div className="flex gap-2 flex-wrap"><button onClick={exportAllJson} className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold">Download Backup (JSON)</button><button onClick={()=>exportCsv('orders.csv', orders)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Orders CSV</button><button onClick={()=>exportCsv('webhook-logs.csv', logs)} className="px-3 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Export Logs CSV</button></div>
+    </div>
+
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <h4 className="font-bold mb-3">Order WMS / Produksi (Reset Data Uji)</h4>
+      <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">PO</th><th className="p-2 text-left">Item</th><th className="p-2">Status</th><th className="p-2">Billing</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{orders.map((o:any)=>(<tr key={o.id}><td className="p-2 font-mono">{o.wmsPoNumber}</td><td className="p-2">{o.itemName}</td><td className="p-2">{o.productionStatus}</td><td className="p-2">{o.billingStatus}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus order '+o.wmsPoNumber+' beserta task/WIP/invoice/ledger/jurnal terkait?','ADMIN_DELETE_ORDER',{orderId:o.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus / Reset</button></td></tr>))}{orders.length===0 && <tr><td className="p-3 text-slate-500" colSpan={5}>Tidak ada order.</td></tr>}</tbody></table></div>
+    </div>
+
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <h4 className="font-bold mb-3">Stock Opname (Reset Data Uji)</h4>
+      <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">SO No</th><th className="p-2">Tanggal</th><th className="p-2">Scope</th><th className="p-2">Status</th><th className="p-2">Aksi</th></tr></thead><tbody className="divide-y">{sos.map((s:any)=>(<tr key={s.id}><td className="p-2 font-mono">{s.soNumber}</td><td className="p-2">{s.soDate}</td><td className="p-2">{s.scope}</td><td className="p-2">{s.status}</td><td className="p-2"><button onClick={()=>confirmDo('Hapus sesi SO '+s.soNumber+' beserta item/ledger/jurnal terkait?','ADMIN_DELETE_SO',{soId:s.id})} className="px-2 py-1 rounded bg-rose-50 text-rose-700">Hapus / Reset</button></td></tr>))}{sos.length===0 && <tr><td className="p-3 text-slate-500" colSpan={5}>Tidak ada SO.</td></tr>}</tbody></table></div>
+    </div>
+
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3"><h4 className="font-bold">Log Integrasi Webhook WMS</h4><div className="flex gap-2"><button onClick={()=>confirmDo('Hapus semua webhook logs?','ADMIN_DELETE_WEBHOOK_LOGS',{})} className="px-3 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold">Bersihkan Semua Log</button></div></div>
+      <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50"><tr><th className="p-2 text-left">Waktu</th><th className="p-2 text-left">Arah</th><th className="p-2 text-left">PO</th><th className="p-2 text-left">Event</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">HTTP</th><th className="p-2 text-left">Error</th></tr></thead><tbody className="divide-y">{logs.map((l:any)=>(<tr key={l.id}><td className="p-2 whitespace-nowrap">{new Date(l.createdAt).toLocaleString('id-ID')}</td><td className="p-2"><span className={`px-2 py-0.5 rounded font-semibold ${l.direction==='INBOUND'?'bg-blue-50 text-blue-700':'bg-purple-50 text-purple-700'}`}>{l.direction}</span></td><td className="p-2 font-mono">{l.wmsPoNumber||'-'}</td><td className="p-2">{l.eventType}</td><td className="p-2">{l.status}</td><td className="p-2">{l.httpCode||'-'}</td><td className="p-2 text-rose-600">{l.errorMessage||'-'}</td></tr>))}{logs.length===0 && <tr><td className="p-3 text-slate-500" colSpan={7}>Belum ada log webhook.</td></tr>}</tbody></table></div>
+    </div>
   </div>;
 }
