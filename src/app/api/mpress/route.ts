@@ -306,8 +306,77 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json({ success: true, ...result });
     }
+    if (action === 'FINISH_STAGE_CONTINUE') {
+      const { taskId, orderId, actualQty, wasteQty, notes, actualMaterials } = body;
+      if (!taskId || !orderId) return badRequest('taskId dan orderId wajib diisi');
+      const actual = Number(actualQty); const waste = Number(wasteQty || 0);
+      if (!Number.isFinite(actual) || actual <= 0) return badRequest('actualQty harus lebih dari 0');
+      if (!Number.isFinite(waste) || waste < 0) return badRequest('wasteQty tidak valid');
+      const result = await db.transaction(async (tx) => {
+        const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
+        if (!task) throw new Error('Task SPK tidak ditemukan');
+        if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (!['IN_PROGRESS','ON_HOLD'].includes(order.productionStatus)) throw new Error('Order tidak bisa diselesaikan tahapnya. Status: ' + order.productionStatus);
+        const machineToUse = task.machineId;
+        if (machineToUse) await tx.update(machines).set({ status: 'IDLE' }).where(eq(machines.id, machineToUse));
+
+        // material adjustment if actualMaterials provided
+        let materialAdjCost = 0;
+        if (Array.isArray(actualMaterials) && actualMaterials.length > 0 && order.produkId) {
+          const bomList = await tx.select().from(masterStandarProduk).where(eq(masterStandarProduk.productId, order.produkId));
+          for (const am of actualMaterials) {
+            const bomLine = bomList.find((b:any)=>b.bahanId === am.bahanId);
+            if (!bomLine) continue;
+            const planned = Number(bomLine.qtyPerUnit) * Number(order.quantityOrdered) * (1 + Number(bomLine.wasteAllowancePct||0)/100);
+            const actualUsed = Number(am.actualUsedQty);
+            if (!Number.isFinite(actualUsed) || actualUsed < 0) continue;
+            const delta = actualUsed - planned;
+            if (Math.abs(delta) < 0.0001) continue;
+            const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, am.bahanId));
+            if (!bhn) continue;
+            const unitCost = Number(bhn.movingAvgCost);
+            if (delta > 0) {
+              const { totalValue } = await recordStockMovement(tx, { itemType:'RAW_MATERIAL', bahanId:bhn.id, orderId:order.id, movementType:'OUT_PRODUCTION', referenceNo: order.wmsPoNumber, qtyOut: delta, unitCost, createdBy: session.id });
+              materialAdjCost += totalValue;
+            } else {
+              const qtyBack = Math.abs(delta);
+              const { totalValue } = await recordStockMovement(tx, { itemType:'RAW_MATERIAL', bahanId:bhn.id, orderId:order.id, movementType:'ADJUSTMENT_SO', referenceNo: order.wmsPoNumber, qtyIn: qtyBack, unitCost, createdBy: session.id, allowNegative:false });
+              materialAdjCost -= totalValue;
+            }
+          }
+          if (Math.abs(materialAdjCost) > 0.01) {
+            const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
+            if (wip) {
+              const newTotal = Number(wip.totalWipCost) + materialAdjCost;
+              const newRaw = Number(wip.rawMaterialCost) + materialAdjCost;
+              await tx.update(wipValuations).set({ totalWipCost: String(newTotal.toFixed(2)), rawMaterialCost: String(newRaw.toFixed(2)) }).where(eq(wipValuations.id, wip.id));
+            }
+            if (materialAdjCost > 0) {
+              await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule:'WIP', createdBy: session.id, lines:[
+                { accountCode:'1142', description:'Penyesuaian WIP (pemakaian aktual lebih) ' + order.wmsPoNumber, debit: materialAdjCost },
+                { accountCode:'1141', description:'Koreksi bahan baku aktual ' + order.wmsPoNumber, credit: materialAdjCost },
+              ]});
+            } else {
+              const amt = Math.abs(materialAdjCost);
+              await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule:'WIP', createdBy: session.id, lines:[
+                { accountCode:'1141', description:'Pengembalian sisa bahan ke stok ' + order.wmsPoNumber, debit: amt },
+                { accountCode:'1142', description:'Koreksi WIP (sisa bahan) ' + order.wmsPoNumber, credit: amt },
+              ]});
+            }
+          }
+        }
+
+        await tx.update(productionTasks).set({ completedAt: new Date(), actualQty: actual, wasteQty: waste, notes: notes || 'Selesai tahap, lanjut tahap berikutnya', materialsConsumed: actualMaterials || [] }).where(eq(productionTasks.id, taskId));
+        await tx.update(wmsOrders).set({ productionStatus: 'FINISHING_QC' }).where(eq(wmsOrders.id, orderId));
+        return { ok: true, materialAdjCost };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
     if (action === 'FINISH_TO_RACK') {
-      const { taskId, orderId, machineId, actualQty, wasteQty, rackCode } = body;
+      const { taskId, orderId, machineId, actualQty, wasteQty, rackCode, actualMaterials, notes } = body;
       if (!taskId || !orderId) return badRequest('taskId dan orderId wajib diisi');
       const actual = Number(actualQty);
       const waste = Number(wasteQty || 0);
@@ -319,10 +388,57 @@ export async function POST(req: NextRequest) {
         if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
-        if (!['IN_PROGRESS', 'ON_HOLD'].includes(order.productionStatus)) throw new Error(`Order tidak bisa diselesaikan. Status saat ini: ${order.productionStatus}`);
-        await tx.update(productionTasks).set({ completedAt: new Date(), actualQty: actual, wasteQty: waste, notes: `Disimpan di rak ${rackCode || 'FG-RAK-01'}` }).where(eq(productionTasks.id, taskId));
+        if (!['IN_PROGRESS', 'ON_HOLD', 'FINISHING_QC'].includes(order.productionStatus)) throw new Error('Order tidak bisa diselesaikan. Status saat ini: ' + order.productionStatus);
         const machineToUse = machineId || task.machineId;
         if (machineToUse) await tx.update(machines).set({ status: 'IDLE' }).where(eq(machines.id, machineToUse));
+
+        // material adjustment if actualMaterials provided
+        let materialAdjCost = 0;
+        if (Array.isArray(actualMaterials) && actualMaterials.length > 0 && order.produkId) {
+          const bomList = await tx.select().from(masterStandarProduk).where(eq(masterStandarProduk.productId, order.produkId));
+          for (const am of actualMaterials) {
+            const bomLine = bomList.find((b:any)=>b.bahanId === am.bahanId);
+            if (!bomLine) continue;
+            const planned = Number(bomLine.qtyPerUnit) * Number(order.quantityOrdered) * (1 + Number(bomLine.wasteAllowancePct||0)/100);
+            const actualUsed = Number(am.actualUsedQty);
+            if (!Number.isFinite(actualUsed) || actualUsed < 0) continue;
+            const delta = actualUsed - planned;
+            if (Math.abs(delta) < 0.0001) continue;
+            const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, am.bahanId));
+            if (!bhn) continue;
+            const unitCost = Number(bhn.movingAvgCost);
+            if (delta > 0) {
+              const { totalValue } = await recordStockMovement(tx, { itemType:'RAW_MATERIAL', bahanId:bhn.id, orderId:order.id, movementType:'OUT_PRODUCTION', referenceNo: order.wmsPoNumber, qtyOut: delta, unitCost, createdBy: session.id });
+              materialAdjCost += totalValue;
+            } else {
+              const qtyBack = Math.abs(delta);
+              await recordStockMovement(tx, { itemType:'RAW_MATERIAL', bahanId:bhn.id, orderId:order.id, movementType:'ADJUSTMENT_SO', referenceNo: order.wmsPoNumber, qtyIn: qtyBack, unitCost, createdBy: session.id, allowNegative:false });
+              materialAdjCost -= qtyBack * unitCost;
+            }
+          }
+          if (Math.abs(materialAdjCost) > 0.01) {
+            const [wipRow] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
+            if (wipRow) {
+              const newTotal = Number(wipRow.totalWipCost) + materialAdjCost;
+              const newRaw = Number(wipRow.rawMaterialCost) + materialAdjCost;
+              await tx.update(wipValuations).set({ totalWipCost: String(newTotal.toFixed(2)), rawMaterialCost: String(newRaw.toFixed(2)) }).where(eq(wipValuations.id, wipRow.id));
+            }
+            if (materialAdjCost > 0) {
+              await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule:'WIP', createdBy: session.id, lines:[
+                { accountCode:'1142', description:'Penyesuaian WIP (pemakaian aktual lebih) ' + order.wmsPoNumber, debit: materialAdjCost },
+                { accountCode:'1141', description:'Koreksi bahan baku aktual ' + order.wmsPoNumber, credit: materialAdjCost },
+              ]});
+            } else {
+              const amt = Math.abs(materialAdjCost);
+              await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule:'WIP', createdBy: session.id, lines:[
+                { accountCode:'1141', description:'Pengembalian sisa bahan ke stok ' + order.wmsPoNumber, debit: amt },
+                { accountCode:'1142', description:'Koreksi WIP (sisa bahan) ' + order.wmsPoNumber, credit: amt },
+              ]});
+            }
+          }
+        }
+
+        await tx.update(productionTasks).set({ completedAt: new Date(), actualQty: actual, wasteQty: waste, notes: notes || ('Disimpan di rak ' + (rackCode || 'FG-RAK-01')), materialsConsumed: actualMaterials || [] }).where(eq(productionTasks.id, taskId));
         const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
         const totalWip = wip ? Number(wip.totalWipCost) : actual * 5000;
         const unitCogs = totalWip / actual;
