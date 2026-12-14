@@ -69,6 +69,9 @@ export function canAccess(role: SessionUser['role'], action: string) {
     HOLD_PRODUCTION: ['HOD', 'OPERATOR'],
     RESUME_PRODUCTION: ['HOD'],
     DELIVER_ORDER: ['HOD'],
+    UPDATE_ORDER_PRE_SPK: ['HOD'],
+    REASSIGN_SPK: ['HOD'],
+    CANCEL_SPK: ['HOD'],
     CREATE_SO_SESSION: ['HOD', 'OPERATOR'],
     APPROVE_SO: ['HOD'],
     UPDATE_MACHINE_STATUS: ['HOD', 'OPERATOR'],
@@ -79,3 +82,4 @@ export function canAccess(role: SessionUser['role'], action: string) {
   if (!allowed) return false;
   return allowed.includes(role);
 }
+

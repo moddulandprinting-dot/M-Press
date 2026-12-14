@@ -140,23 +140,86 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, order: result });
     }
 
-    if (action === 'ASSIGN_SPK') {
-      const { orderId, machineId, operatorId, taskStage } = body;
-      if (!orderId || !machineId || !operatorId) return badRequest('orderId, machineId, operatorId wajib diisi');
+    if (action === 'UPDATE_ORDER_PRE_SPK') {
+      const { orderId, deadline, notes, designVerified } = body;
+      if (!orderId) return badRequest('orderId wajib diisi');
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
-        if (order.productionStatus !== 'NEW_FROM_WMS') throw new Error(`Order tidak bisa di-assign. Status saat ini: ${order.productionStatus}`);
-        const [existingTask] = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
-        if (existingTask) throw new Error('SPK untuk order ini sudah ada (double assign dicegah)');
+        if (order.productionStatus !== 'NEW_FROM_WMS') throw new Error('Order hanya bisa diedit saat status NEW_FROM_WMS');
+        const prevSpecs = (order.specifications as any) || {};
+        const nextSpecs = { ...prevSpecs, notes: notes ?? prevSpecs.notes, designVerified: typeof designVerified === 'boolean' ? designVerified : !!prevSpecs.designVerified, designVerifiedAt: typeof designVerified === 'boolean' ? (designVerified ? new Date().toISOString() : null) : (prevSpecs.designVerifiedAt || null), designVerifiedBy: typeof designVerified === 'boolean' ? (designVerified ? session.name : prevSpecs.designVerifiedBy || null) : (prevSpecs.designVerifiedBy || null) };
+        await tx.update(wmsOrders).set({ deadline: deadline ? new Date(deadline) : order.deadline, specifications: nextSpecs }).where(eq(wmsOrders.id, orderId));
+        return { ok: true };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'ASSIGN_SPK') {
+      const { orderId, machineId, operatorId, taskStage } = body;
+      if (!orderId || !machineId || !operatorId) return badRequest('orderId, machineId, operatorId wajib diisi');
+      const stage = taskStage || 'PRINTING';
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (!['NEW_FROM_WMS','ASSIGNED','ON_HOLD','IN_PROGRESS','READY_TO_SHIP'].includes(order.productionStatus)) {
+          throw new Error('Order tidak bisa dibuatkan SPK pada status saat ini: ' + order.productionStatus);
+        }
+        const orderTasks = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
+        const activeSameStage = orderTasks.find((t) => t.taskStage === stage && !t.completedAt);
+        if (activeSameStage) throw new Error('SPK aktif untuk tahap ' + stage + ' sudah ada. Selesaikan/batalkan dulu sebelum buat baru.');
         const [machine] = await tx.select().from(machines).where(eq(machines.id, machineId));
         if (!machine) throw new Error('Mesin tidak ditemukan');
+        if (['RUNNING','MAINTENANCE'].includes(machine.status)) throw new Error('Mesin sedang ' + machine.status + '. Pilih mesin lain atau tunggu selesai/idle.');
         const [operator] = await tx.select().from(users).where(eq(users.id, operatorId));
         if (!operator || operator.role !== 'OPERATOR' || !operator.isActive) throw new Error('Operator tidak valid/aktif');
-        const spkNumber = `SPK-${Date.now().toString().slice(-8)}`;
-        await tx.insert(productionTasks).values({ spkNumber, orderId, taskStage: taskStage || 'PRINTING', assignedBy: session.id, operatorId, machineId });
-        await tx.update(wmsOrders).set({ productionStatus: 'ASSIGNED' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, 'NEW_FROM_WMS')));
+        const spkNumber = 'SPK-' + Date.now().toString().slice(-8);
+        await tx.insert(productionTasks).values({ spkNumber, orderId, taskStage: stage, assignedBy: session.id, operatorId, machineId });
+        if (['NEW_FROM_WMS'].includes(order.productionStatus)) {
+          await tx.update(wmsOrders).set({ productionStatus: 'ASSIGNED' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, 'NEW_FROM_WMS')));
+        }
         return { spkNumber };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'REASSIGN_SPK') {
+      const { taskId, machineId, operatorId, notes } = body;
+      if (!taskId || !machineId || !operatorId) return badRequest('taskId,machineId,operatorId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
+        if (!task) throw new Error('Task SPK tidak ditemukan');
+        if (task.startedAt && !task.completedAt) throw new Error('SPK yang sudah berjalan tidak bisa di-reassign langsung. Hold dulu atau selesaikan.');
+        if (task.completedAt) throw new Error('SPK yang sudah selesai tidak bisa di-reassign');
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, task.orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (!['ASSIGNED','ON_HOLD','NEW_FROM_WMS'].includes(order.productionStatus)) throw new Error('Reassign hanya untuk order ASSIGNED/ON_HOLD');
+        const [machine] = await tx.select().from(machines).where(eq(machines.id, machineId));
+        if (!machine) throw new Error('Mesin tidak ditemukan');
+        if (['RUNNING','MAINTENANCE'].includes(machine.status) && machine.id !== task.machineId) throw new Error('Mesin sedang ' + machine.status + '. Pilih mesin lain.');
+        const [operator] = await tx.select().from(users).where(eq(users.id, operatorId));
+        if (!operator || operator.role !== 'OPERATOR' || !operator.isActive) throw new Error('Operator tidak valid/aktif');
+        await tx.update(productionTasks).set({ machineId, operatorId, notes: notes || 'Reassign oleh HOD', issueCategory: null }).where(eq(productionTasks.id, taskId));
+        return { ok: true };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'CANCEL_SPK') {
+      const { taskId, reason } = body;
+      if (!taskId) return badRequest('taskId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
+        if (!task) throw new Error('Task SPK tidak ditemukan');
+        if (task.startedAt) throw new Error('SPK yang sudah dimulai tidak bisa dibatalkan. Gunakan hold/selesaikan.');
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, task.orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        await tx.delete(productionTasks).where(eq(productionTasks.id, taskId));
+        const remaining = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, task.orderId));
+        if (remaining.length === 0) {
+          await tx.update(wmsOrders).set({ productionStatus: 'NEW_FROM_WMS' }).where(eq(wmsOrders.id, task.orderId));
+        }
+        return { ok: true, reason: reason || 'Dibatalkan HOD' };
       });
       return NextResponse.json({ success: true, ...result });
     }
@@ -279,15 +342,25 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'DELIVER_ORDER') {
-      const { orderId } = body;
+      const { orderId, sjNumber, recipientName, driverName, deliveryNotes } = body;
       if (!orderId) return badRequest('orderId wajib diisi');
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
-        if (order.productionStatus !== 'READY_TO_SHIP') throw new Error(`Order belum siap kirim. Status: ${order.productionStatus}`);
-        await tx.update(wmsOrders).set({ productionStatus: 'DELIVERED' }).where(eq(wmsOrders.id, orderId));
-        await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_DELIVERED', payload: { wms_po_number: order.wmsPoNumber, production_status: 'DELIVERED', storage_rack_code: order.storageRackCode, delivered_at: new Date().toISOString() }, status: 'SUCCESS', httpCode: 200 });
-        return { ok: true };
+        if (order.productionStatus !== 'READY_TO_SHIP') throw new Error('Order belum siap kirim. Status: ' + order.productionStatus);
+        const sj = sjNumber || ('SJ-MDL-' + Date.now().toString().slice(-8));
+        const prevSpecs = (order.specifications as any) || {};
+        const deliveryInfo = {
+          sjNumber: sj,
+          recipientName: recipientName || order.clientName,
+          driverName: driverName || '-',
+          deliveryNotes: deliveryNotes || '',
+          deliveredAt: new Date().toISOString(),
+          storageRackCode: order.storageRackCode || null,
+        };
+        await tx.update(wmsOrders).set({ productionStatus: 'DELIVERED', billingStatus: order.billingStatus === 'UNBILLED' ? 'READY_TO_BILL' : order.billingStatus, specifications: { ...prevSpecs, deliveryInfo } }).where(eq(wmsOrders.id, orderId));
+        await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_DELIVERED', payload: { wms_po_number: order.wmsPoNumber, production_status: 'DELIVERED', storage_rack_code: order.storageRackCode, sj_number: sj, recipient_name: deliveryInfo.recipientName, delivered_at: deliveryInfo.deliveredAt }, status: 'SUCCESS', httpCode: 200 });
+        return { ok: true, sjNumber: sj, deliveryInfo };
       });
       return NextResponse.json({ success: true, ...result });
     }
@@ -334,56 +407,97 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'CREATE_SO_SESSION') {
       const { scope, notes } = body;
+      const scopeVal = scope || 'RAW_MATERIAL';
       const result = await db.transaction(async (tx) => {
-        const soNo = `SO-${Date.now().toString().slice(-8)}`;
+        const soNo = 'SO-' + Date.now().toString().slice(-8);
         const [so] = await tx.insert(stockOpnames).values({
           soNumber: soNo,
           soDate: new Date().toISOString().slice(0, 10),
-          scope: scope || 'RAW_MATERIAL',
+          scope: scopeVal,
           status: 'IN_COUNTING',
           createdBy: session.id,
           notes: notes || 'Sesi Stock Opname',
         }).returning();
-        return so;
+        const items: any[] = [];
+        if (scopeVal === 'RAW_MATERIAL' || scopeVal === 'ALL') {
+          const bahanRows = await tx.select().from(masterBahan);
+          for (const b of bahanRows) {
+            items.push({ soId: so.id, itemType: 'RAW_MATERIAL', bahanId: b.id, rackLocation: b.rackLocation, systemQty: String(Number(b.currentStock).toFixed(2)), physicalQty: String(Number(b.currentStock).toFixed(2)), varianceQty: '0.00', unitCost: String(Number(b.movingAvgCost).toFixed(2)), varianceValue: '0.00', reason: null });
+          }
+        }
+        if (scopeVal === 'FINISHED_GOOD' || scopeVal === 'ALL') {
+          const produkRows = await tx.select().from(masterProduk);
+          for (const p of produkRows) {
+            items.push({ soId: so.id, itemType: 'FINISHED_GOOD', produkId: p.id, rackLocation: null, systemQty: String(Number(p.currentStock).toFixed(2)), physicalQty: String(Number(p.currentStock).toFixed(2)), varianceQty: '0.00', unitCost: String(Number(p.baseSellingPrice || 0).toFixed(2)), varianceValue: '0.00', reason: null });
+          }
+        }
+        if (items.length > 0) await tx.insert(stockOpnameItems).values(items);
+        return { ...so, itemCount: items.length };
       });
       return NextResponse.json({ success: true, so: result });
     }
 
     if (action === 'SUBMIT_STOCK_OPNAME') {
-      const { bahanId, physicalQty, reason, soId } = body;
-      if (!bahanId) return badRequest('bahanId wajib diisi');
+      const { bahanId, produkId, physicalQty, reason, soId, itemId } = body;
       const phys = Number(physicalQty);
       if (!Number.isFinite(phys) || phys < 0) return badRequest('physicalQty tidak valid');
+      if (!bahanId && !produkId && !itemId) return badRequest('bahanId/produkId/itemId wajib diisi');
       const result = await db.transaction(async (tx) => {
-        const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bahanId));
-        if (!bhn) throw new Error('Bahan tidak ditemukan');
-        const sysQty = Number(bhn.currentStock);
+        // session-based item update
+        if (itemId) {
+          const [item] = await tx.select().from(stockOpnameItems).where(eq(stockOpnameItems.id, itemId));
+          if (!item) throw new Error('Item SO tidak ditemukan');
+          const [so] = await tx.select().from(stockOpnames).where(eq(stockOpnames.id, item.soId));
+          if (!so) throw new Error('Sesi SO tidak ditemukan');
+          if (so.status === 'APPROVED') throw new Error('SO sudah di-approve, tidak bisa diubah');
+          const sysQty = Number(item.systemQty);
+          const diff = phys - sysQty;
+          const unitCost = Number(item.unitCost || 0);
+          await tx.update(stockOpnameItems).set({ physicalQty: String(phys.toFixed(2)), varianceQty: String(diff.toFixed(2)), varianceValue: String((Math.abs(diff)*unitCost).toFixed(2)), reason: reason || item.reason }).where(eq(stockOpnameItems.id, itemId));
+          if (so.status === 'DRAFT' || so.status === 'IN_COUNTING') await tx.update(stockOpnames).set({ status: 'IN_COUNTING' }).where(eq(stockOpnames.id, so.id));
+          return { ok: true, soNumber: so.soNumber, diff };
+        }
+
+        // quick opname (legacy/quick mode)
+        const isFg = !!produkId;
+        let targetName = ''; let sysQty = 0; let unitCost = 0; let rack: string | null = null;
+        if (isFg) {
+          const [p] = await tx.select().from(masterProduk).where(eq(masterProduk.id, produkId));
+          if (!p) throw new Error('Produk tidak ditemukan');
+          targetName = p.name; sysQty = Number(p.currentStock); unitCost = Number(p.baseSellingPrice || 0); rack = null;
+        } else {
+          const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bahanId));
+          if (!bhn) throw new Error('Bahan tidak ditemukan');
+          targetName = bhn.name; sysQty = Number(bhn.currentStock); unitCost = Number(bhn.movingAvgCost); rack = bhn.rackLocation;
+        }
         const diff = phys - sysQty;
-        const unitCost = Number(bhn.movingAvgCost);
         const varianceVal = Math.abs(diff) * unitCost;
-        let soNumber = `SO-${Date.now().toString().slice(-8)}`;
+        let soNumber = 'SO-' + Date.now().toString().slice(-8);
         let soRowId = soId as string | undefined;
         if (soRowId) {
           const [existingSo] = await tx.select().from(stockOpnames).where(eq(stockOpnames.id, soRowId));
           if (!existingSo) throw new Error('Sesi SO tidak ditemukan');
           soNumber = existingSo.soNumber;
         } else {
-          const [so] = await tx.insert(stockOpnames).values({ soNumber, soDate: new Date().toISOString().slice(0, 10), scope: 'RAW_MATERIAL', status: 'PENDING_APPROVAL', createdBy: session.id, notes: reason || 'Stock Opname Harian Gudang' }).returning();
+          const [so] = await tx.insert(stockOpnames).values({ soNumber, soDate: new Date().toISOString().slice(0, 10), scope: isFg ? 'FINISHED_GOOD' : 'RAW_MATERIAL', status: 'PENDING_APPROVAL', createdBy: session.id, notes: reason || 'Stock Opname Harian' }).returning();
           soRowId = so.id;
         }
-        await tx.insert(stockOpnameItems).values({ soId: soRowId!, itemType: 'RAW_MATERIAL', bahanId: bhn.id, rackLocation: bhn.rackLocation, systemQty: String(sysQty), physicalQty: String(phys), varianceQty: String(diff), unitCost: String(unitCost), varianceValue: String(varianceVal), reason });
-        // keep as pending if session created, else auto approve for quick op
+        await tx.insert(stockOpnameItems).values({ soId: soRowId!, itemType: isFg ? 'FINISHED_GOOD' : 'RAW_MATERIAL', bahanId: bahanId || null, produkId: produkId || null, rackLocation: rack, systemQty: String(sysQty.toFixed(2)), physicalQty: String(phys.toFixed(2)), varianceQty: String(diff.toFixed(2)), unitCost: String(unitCost.toFixed(2)), varianceValue: String(varianceVal.toFixed(2)), reason });
         if (!soId) {
           await tx.update(stockOpnames).set({ status: 'APPROVED', approvedBy: session.id }).where(eq(stockOpnames.id, soRowId!));
           if (diff !== 0) {
-            await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: bhn.id, movementType: 'ADJUSTMENT_SO', referenceNo: soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
-            await postAutoJournal(tx, { referenceNo: soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
-              { accountCode: '5205', description: `Selisih Kurang SO ${bhn.name}`, debit: varianceVal },
-              { accountCode: '1141', description: `Penyesuaian Stok ${bhn.skuCode}`, credit: varianceVal },
-            ] : [
-              { accountCode: '1141', description: `Penyesuaian Lebih SO ${bhn.skuCode}`, debit: varianceVal },
-              { accountCode: '5205', description: `Koreksi Selisih SO ${bhn.name}`, credit: varianceVal },
-            ]});
+            if (isFg) {
+              await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId, movementType: 'ADJUSTMENT_SO', referenceNo: soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
+            } else {
+              await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId, movementType: 'ADJUSTMENT_SO', referenceNo: soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
+              await postAutoJournal(tx, { referenceNo: soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
+                { accountCode: '5205', description: 'Selisih Kurang SO ' + targetName, debit: varianceVal },
+                { accountCode: '1141', description: 'Penyesuaian Stok ' + targetName, credit: varianceVal },
+              ] : [
+                { accountCode: '1141', description: 'Penyesuaian Lebih SO ' + targetName, debit: varianceVal },
+                { accountCode: '5205', description: 'Koreksi Selisih SO ' + targetName, credit: varianceVal },
+              ]});
+            }
           }
         } else {
           await tx.update(stockOpnames).set({ status: 'PENDING_APPROVAL' }).where(eq(stockOpnames.id, soRowId!));
@@ -401,21 +515,27 @@ export async function POST(req: NextRequest) {
         if (!so) throw new Error('SO tidak ditemukan');
         if (so.status === 'APPROVED') throw new Error('SO sudah di-approve');
         const items = await tx.select().from(stockOpnameItems).where(eq(stockOpnameItems.soId, soId));
+        if (items.length === 0) throw new Error('Tidak ada item SO untuk di-approve');
         for (const item of items) {
-          const diff = Number(item.varianceQty);
-          const unitCost = Number(item.unitCost);
+          const diff = Number(item.physicalQty) - Number(item.systemQty);
+          const unitCost = Number(item.unitCost || 0);
           const varianceVal = Math.abs(diff) * unitCost;
-          if (diff !== 0 && item.bahanId) {
-            // adjust stock from current system? use diff as delta
+          // keep variance fields in sync
+          await tx.update(stockOpnameItems).set({ varianceQty: String(diff.toFixed(2)), varianceValue: String(varianceVal.toFixed(2)) }).where(eq(stockOpnameItems.id, item.id));
+          if (diff === 0) continue;
+          if (item.itemType === 'RAW_MATERIAL' && item.bahanId) {
             await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: item.bahanId, movementType: 'ADJUSTMENT_SO', referenceNo: so.soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
             const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, item.bahanId));
             await postAutoJournal(tx, { referenceNo: so.soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
-              { accountCode: '5205', description: `Selisih Kurang SO ${bhn?.name || item.bahanId}`, debit: varianceVal },
-              { accountCode: '1141', description: `Penyesuaian Stok ${bhn?.skuCode || ''}`, credit: varianceVal },
+              { accountCode: '5205', description: 'Selisih Kurang SO ' + (bhn?.name || item.bahanId), debit: varianceVal },
+              { accountCode: '1141', description: 'Penyesuaian Stok ' + (bhn?.skuCode || ''), credit: varianceVal },
             ] : [
-              { accountCode: '1141', description: `Penyesuaian Lebih SO ${bhn?.skuCode || ''}`, debit: varianceVal },
-              { accountCode: '5205', description: `Koreksi Selisih SO ${bhn?.name || ''}`, credit: varianceVal },
+              { accountCode: '1141', description: 'Penyesuaian Lebih SO ' + (bhn?.skuCode || ''), debit: varianceVal },
+              { accountCode: '5205', description: 'Koreksi Selisih SO ' + (bhn?.name || ''), credit: varianceVal },
             ]});
+          } else if (item.itemType === 'FINISHED_GOOD' && item.produkId) {
+            await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: item.produkId, movementType: 'ADJUSTMENT_SO', referenceNo: so.soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
+            // Optional FG adjustment journal can be added later; keep stock accurate now.
           }
         }
         await tx.update(stockOpnames).set({ status: 'APPROVED', approvedBy: session.id }).where(eq(stockOpnames.id, soId));
