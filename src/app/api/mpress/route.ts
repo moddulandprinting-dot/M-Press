@@ -22,7 +22,7 @@ import {
   cashTransactions,
 } from '@/db/schema';
 import { and, desc, eq } from 'drizzle-orm';
-import { postAutoJournal, recordStockMovement } from '@/lib/accounting-engine';
+import { postAutoJournal, recordStockMovement, resolveCoaAccount } from '@/lib/accounting-engine';
 import { canAccess, getSession, hashPassword } from '@/lib/auth';
 
 function unauthorized() {
@@ -113,7 +113,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { action } = body;
     if (!action || typeof action !== 'string') return badRequest('Action wajib diisi');
-    const isImportEarlyAllowed = action === 'ADMIN_IMPORT_DATA' && ['ADMIN', 'HOD', 'STAFF_ADMIN'].includes(session.role);
+    const isImportEarlyAllowed = action === 'ADMIN_IMPORT_DATA' && ['ADMIN', 'HOD', 'STAFF_ADMIN', 'FAT'].includes(session.role);
     if (!canAccess(session.role, action) && !isImportEarlyAllowed) return badRequest('Akses ditolak untuk role ini', 403);
 
     if (action === 'SIMULATE_WMS_PO') {
@@ -718,7 +718,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'CREATE_INVOICE') {
-      const { orderId, nsfp, applyPph23 } = body;
+      const { orderId, nsfp, applyPph23, ppnEnabled } = body;
       if (!orderId) return badRequest('orderId wajib diisi');
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
@@ -734,11 +734,13 @@ export async function POST(req: NextRequest) {
         const isMtsAllocated = Number(order.allocatedQty || 0) > 0;
         const qtyBilled = isMtsAllocated ? Number(order.allocatedQty) : (task && task.actualQty > 0 ? task.actualQty : order.quantityOrdered);
         const dpp = qtyBilled * Number(order.unitPrice);
-        const ppn = Math.round(dpp * 0.11);
+        const usePpn = ppnEnabled !== false;
+        const ppn = usePpn ? Math.round(dpp * 0.11) : 0;
         const pph23 = applyPph23 ? Math.round(dpp * 0.02) : 0;
         const piutangAmount = dpp + ppn - pph23;
         const invNo = `INV-MDL-${Date.now().toString().slice(-8)}`;
-        await tx.insert(invoices).values({ orderId: order.id, invoiceNumber: invNo, taxInvoiceNumber: nsfp || '010.000-26.00000001', dppAmount: String(dpp.toFixed(2)), ppnAmount: String(ppn.toFixed(2)), pph23Amount: String(pph23.toFixed(2)), totalAmount: String(piutangAmount.toFixed(2)), dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10), issuedBy: session.id });
+        const taxNo = String(nsfp || '').trim() || '010.000-26.00000001';
+        await tx.insert(invoices).values({ orderId: order.id, invoiceNumber: invNo, taxInvoiceNumber: taxNo, dppAmount: String(dpp.toFixed(2)), ppnAmount: String(ppn.toFixed(2)), pph23Amount: String(pph23.toFixed(2)), totalAmount: String(piutangAmount.toFixed(2)), dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10), issuedBy: session.id });
         let cogsTotal: number;
         if (isMtsAllocated) {
           cogsTotal = qtyBilled * Number(order.allocatedUnitCost || 0);
@@ -751,7 +753,7 @@ export async function POST(req: NextRequest) {
           { accountCode: '1121', description: `Piutang Usaha ${order.clientName} (${invNo})`, debit: piutangAmount },
           ...(pph23 > 0 ? [{ accountCode: '1162', description: `PPh Pasal 23 Dibayar Dimuka (${invNo})`, debit: pph23 }] : []),
           { accountCode: '4101', description: `Pendapatan Cetak ${order.itemName}`, credit: dpp },
-          { accountCode: '2131', description: `PPN Keluaran 11% (${invNo})`, credit: ppn },
+          ...(ppn > 0 ? [{ accountCode: '2131', description: `PPN Keluaran 11% (${invNo})`, credit: ppn }] : []),
           { accountCode: '5101', description: `HPP Produksi ${order.wmsPoNumber}`, debit: cogsTotal },
           { accountCode: '1143', description: `Pengeluaran Barang Jadi ${order.wmsPoNumber}`, credit: cogsTotal },
         ];
@@ -945,37 +947,98 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'PURCHASE_MATERIAL') {
-      const { supplierId, bahanId, qty, unitCost, paymentMethod } = body;
-      if (!supplierId || !bahanId || !qty || !unitCost) return badRequest('supplierId, bahanId, qty, unitCost wajib diisi');
-      const q = Number(qty); const uc = Number(unitCost);
-      if (q <= 0 || uc < 0) return badRequest('Qty/unitCost tidak valid');
+      const { supplierId, bahanId, qty, unitCost, paymentMethod, supplierInvoiceNo, purchaseDate, ppnEnabled, items, cashCoaCode } = body;
+      const rawItems = Array.isArray(items) && items.length > 0
+        ? items
+        : [{ bahanId, qty, unitCost }];
+      if (!supplierId) return badRequest('supplierId wajib diisi');
+      if (!rawItems.length) return badRequest('Minimal 1 item bahan wajib diisi');
+      const normItems = rawItems.map((it: any, idx: number) => {
+        const q = Number(it.qty);
+        const uc = Number(it.unitCost);
+        if (!it.bahanId) throw new Error(`Item #${idx + 1}: bahanId wajib diisi`);
+        if (!Number.isFinite(q) || q <= 0) throw new Error(`Item #${idx + 1}: qty tidak valid`);
+        if (!Number.isFinite(uc) || uc < 0) throw new Error(`Item #${idx + 1}: harga satuan tidak valid`);
+        return { bahanId: String(it.bahanId), qty: q, unitCost: uc };
+      });
       const result = await db.transaction(async (tx) => {
         const [supplier] = await tx.select().from(masterSupplier).where(eq(masterSupplier.id, supplierId));
-        const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bahanId));
-        if (!supplier || !bhn) throw new Error('Supplier/bahan tidak ditemukan');
-        const subtotal = q * uc;
-        const ppn = Math.round(subtotal * 0.11);
+        if (!supplier) throw new Error('Supplier tidak ditemukan');
+        const bahanRows = await tx.select().from(masterBahan);
+        const bahanMap = new Map(bahanRows.map((b: any) => [b.id, b]));
+        for (const it of normItems) {
+          if (!bahanMap.get(it.bahanId)) throw new Error('Bahan baku tidak ditemukan');
+        }
+        const subtotal = normItems.reduce((s: number, it: any) => s + (it.qty * it.unitCost), 0);
+        const usePpn = ppnEnabled !== false; // default true (kompatibel), bisa dimatikan via toggle
+        const ppn = usePpn ? Math.round(subtotal * 0.11) : 0;
         const total = subtotal + ppn;
         const purchaseNo = `PO-MAT-${Date.now().toString().slice(-8)}`;
-        const [purchase] = await tx.insert(pembelian).values({ purchaseNo, supplierId, purchaseDate: new Date().toISOString().slice(0, 10), paymentMethod: paymentMethod || 'CREDIT', subtotal: String(subtotal.toFixed(2)), ppnAmount: String(ppn.toFixed(2)), totalAmount: String(total.toFixed(2)), status: 'POSTED', createdBy: session.id }).returning();
-        await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId, movementType: 'IN_PURCHASE', referenceNo: purchaseNo, qtyIn: q, unitCost: uc, createdBy: session.id });
-        // update moving avg simple
-        const oldQty = Number(bhn.currentStock) - q; // after movement currentStock already updated
-        const newQty = oldQty + q;
-        const newAvg = newQty > 0 ? ((oldQty * Number(bhn.movingAvgCost)) + (q * uc)) / newQty : uc;
-        await tx.update(masterBahan).set({ movingAvgCost: String(newAvg.toFixed(2)) }).where(eq(masterBahan.id, bahanId));
-        await postAutoJournal(tx, { referenceNo: purchaseNo, sourceModule: 'PURCHASE', createdBy: session.id, lines: [
-          { accountCode: '1141', description: `Pembelian bahan ${bhn.name}`, debit: subtotal },
-          { accountCode: '1161', description: `PPN Masukan ${purchaseNo}`, debit: ppn },
-          { accountCode: paymentMethod === 'CASH' ? '1112' : '2111', description: paymentMethod === 'CASH' ? `Pembayaran tunai ${purchaseNo}` : `Utang usaha ${supplier.name}`, credit: total },
-        ]});
-        return { purchaseNo, total };
+        const pDate = String(purchaseDate || new Date().toISOString().slice(0, 10));
+        const method = String(paymentMethod || 'CREDIT').toUpperCase() === 'CASH' ? 'CASH' : 'CREDIT';
+        const [purchase] = await tx.insert(pembelian).values({
+          purchaseNo,
+          supplierId,
+          purchaseDate: pDate,
+          paymentMethod: method,
+          subtotal: String(subtotal.toFixed(2)),
+          ppnAmount: String(ppn.toFixed(2)),
+          totalAmount: String(total.toFixed(2)),
+          status: method === 'CASH' ? 'PAID' : 'POSTED',
+          createdBy: session.id,
+        }).returning();
+
+        for (const it of normItems) {
+          const bhn = bahanMap.get(it.bahanId)!;
+          const oldQty = Number(bhn.currentStock || 0);
+          const oldAvg = Number(bhn.movingAvgCost || 0);
+          await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: it.bahanId, movementType: 'IN_PURCHASE', referenceNo: purchaseNo, qtyIn: it.qty, unitCost: it.unitCost, createdBy: session.id });
+          const newQty = oldQty + it.qty;
+          const newAvg = newQty > 0 ? ((oldQty * oldAvg) + (it.qty * it.unitCost)) / newQty : it.unitCost;
+          await tx.update(masterBahan).set({ movingAvgCost: String(newAvg.toFixed(2)) }).where(eq(masterBahan.id, it.bahanId));
+          // update local map so next item (same bahan) uses updated base
+          bhn.currentStock = String(newQty.toFixed(2));
+          bhn.movingAvgCost = String(newAvg.toFixed(2));
+        }
+
+        const itemNames = normItems.map((it: any) => bahanMap.get(it.bahanId)?.name || 'Bahan').slice(0, 3).join(', ');
+        const suffix = normItems.length > 3 ? ` +${normItems.length - 3} item` : '';
+        const descBase = `Pembelian bahan ${itemNames}${suffix}${supplierInvoiceNo ? ` (No Faktur: ${supplierInvoiceNo})` : ''}`;
+        const cashCode = String(cashCoaCode || '1112'); // default bank/cash
+        const journalLines: any[] = [
+          { accountCode: '1141', description: descBase, debit: subtotal },
+          ...(ppn > 0 ? [{ accountCode: '1161', description: `PPN Masukan ${purchaseNo}`, debit: ppn }] : []),
+          { accountCode: method === 'CASH' ? cashCode : '2111', description: method === 'CASH' ? `Pembayaran tunai/bank ${purchaseNo}` : `Utang usaha ${supplier.name}`, credit: total },
+        ];
+        await postAutoJournal(tx, { referenceNo: purchaseNo, sourceModule: 'PURCHASE', createdBy: session.id, trxDate: pDate, lines: journalLines });
+
+        // if cash purchase, also record cash transaction
+        if (method === 'CASH') {
+          const allCoa = await tx.select().from(coa);
+          const cashAcc = resolveCoaAccount(allCoa as any, cashCode) || resolveCoaAccount(allCoa as any, 'CASH_BANK');
+          const invAcc = resolveCoaAccount(allCoa as any, '1141');
+          if (cashAcc && invAcc) {
+            const trxNo = `COUT-${Date.now().toString().slice(-8)}`;
+            await tx.insert(cashTransactions).values({
+              trxNumber: trxNo,
+              trxType: 'OUT_PAYMENT',
+              trxDate: pDate,
+              coaCashId: cashAcc.id,
+              coaContraId: invAcc.id,
+              pembelianId: purchase.id,
+              amount: String(total.toFixed(2)),
+              notes: `Pembayaran pembelian bahan ${purchaseNo}`,
+              createdBy: session.id,
+            });
+          }
+        }
+        return { purchaseNo, total, itemCount: normItems.length };
       });
       return NextResponse.json({ success: true, ...result });
     }
 
     if (action === 'PAY_INVOICE') {
-      const { invoiceId, amount } = body;
+      const { invoiceId, amount, cashCoaCode, cashCoaId } = body;
       if (!invoiceId || !amount) return badRequest('invoiceId dan amount wajib diisi');
       const amt = Number(amount);
       if (amt <= 0) return badRequest('Amount tidak valid');
@@ -983,22 +1046,102 @@ export async function POST(req: NextRequest) {
         const [inv] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId));
         if (!inv) throw new Error('Invoice tidak ditemukan');
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, inv.orderId));
+        const remaining = Number(inv.totalAmount || 0) - Number(inv.paidAmount || 0);
+        if (amt - remaining > 0.01) throw new Error(`Nominal melebihi sisa tagihan (${remaining.toFixed(2)})`);
         const paid = Number(inv.paidAmount || 0) + amt;
         const total = Number(inv.totalAmount || 0);
         const isFull = paid + 0.01 >= total;
         await tx.update(invoices).set({ paidAmount: String(paid.toFixed(2)), paidAt: isFull ? new Date() : inv.paidAt }).where(eq(invoices.id, invoiceId));
         await tx.update(wmsOrders).set({ billingStatus: isFull ? 'PAID' : 'PARTIAL_PAID' }).where(eq(wmsOrders.id, inv.orderId));
         const trxNo = `CIN-${Date.now().toString().slice(-8)}`;
-        const [cashCoa] = await tx.select().from(coa).where(eq(coa.accountCode, '1112'));
-        const [arCoa] = await tx.select().from(coa).where(eq(coa.accountCode, '1121'));
-        if (cashCoa && arCoa) {
-          await tx.insert(cashTransactions).values({ trxNumber: trxNo, trxType: 'IN_RECEIPT', trxDate: new Date().toISOString().slice(0, 10), coaCashId: cashCoa.id, coaContraId: arCoa.id, invoiceId: inv.id, amount: String(amt.toFixed(2)), notes: `Pelunasan ${inv.invoiceNumber}` , createdBy: session.id });
-          await postAutoJournal(tx, { referenceNo: trxNo, sourceModule: 'CASH', createdBy: session.id, lines: [
-            { accountCode: '1112', description: `Penerimaan piutang ${inv.invoiceNumber}`, debit: amt },
-            { accountCode: '1121', description: `Pelunasan piutang ${order?.clientName || ''}`, credit: amt },
-          ]});
+        const allCoa = await tx.select().from(coa);
+        const cashAcc = (cashCoaId ? allCoa.find((c:any)=>c.id===cashCoaId) : null)
+          || resolveCoaAccount(allCoa as any, String(cashCoaCode || '1112'))
+          || resolveCoaAccount(allCoa as any, 'CASH_BANK');
+        const arAcc = resolveCoaAccount(allCoa as any, '1121') || resolveCoaAccount(allCoa as any, 'AR');
+        if (!cashAcc || !arAcc) throw new Error('Akun Kas/Bank atau Piutang Usaha tidak ditemukan di COA');
+        await tx.insert(cashTransactions).values({ trxNumber: trxNo, trxType: 'IN_RECEIPT', trxDate: new Date().toISOString().slice(0, 10), coaCashId: cashAcc.id, coaContraId: arAcc.id, invoiceId: inv.id, amount: String(amt.toFixed(2)), notes: `Pelunasan ${inv.invoiceNumber}` , createdBy: session.id });
+        await postAutoJournal(tx, { referenceNo: trxNo, sourceModule: 'CASH', createdBy: session.id, lines: [
+          { accountCode: cashAcc.accountCode, description: `Penerimaan piutang ${inv.invoiceNumber}`, debit: amt },
+          { accountCode: arAcc.accountCode, description: `Pelunasan piutang ${order?.clientName || ''}`, credit: amt },
+        ]});
+        return { ok: true, paid, isFull, remaining: Math.max(0, total - paid) };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'PAY_PURCHASE') {
+      const { purchaseId, amount, cashCoaCode, cashCoaId } = body;
+      if (!purchaseId || !amount) return badRequest('purchaseId dan amount wajib diisi');
+      const amt = Number(amount);
+      if (amt <= 0) return badRequest('Amount tidak valid');
+      const result = await db.transaction(async (tx) => {
+        const [purchase] = await tx.select().from(pembelian).where(eq(pembelian.id, purchaseId));
+        if (!purchase) throw new Error('Pembelian tidak ditemukan');
+        const [supplier] = await tx.select().from(masterSupplier).where(eq(masterSupplier.id, purchase.supplierId));
+        const paidRows = await tx.select().from(cashTransactions).where(eq(cashTransactions.pembelianId, purchaseId));
+        const alreadyPaid = paidRows.reduce((s: number, r: any) => s + Number(r.amount || 0), 0);
+        const total = Number(purchase.totalAmount || 0);
+        const remaining = total - alreadyPaid;
+        if (amt - remaining > 0.01) throw new Error(`Nominal melebihi sisa utang (${remaining.toFixed(2)})`);
+        const trxNo = `COUT-${Date.now().toString().slice(-8)}`;
+        const allCoa = await tx.select().from(coa);
+        const cashAcc = (cashCoaId ? allCoa.find((c:any)=>c.id===cashCoaId) : null)
+          || resolveCoaAccount(allCoa as any, String(cashCoaCode || '1112'))
+          || resolveCoaAccount(allCoa as any, 'CASH_BANK');
+        const apAcc = resolveCoaAccount(allCoa as any, '2111') || resolveCoaAccount(allCoa as any, 'AP');
+        if (!cashAcc || !apAcc) throw new Error('Akun Kas/Bank atau Utang Usaha tidak ditemukan di COA');
+        await tx.insert(cashTransactions).values({
+          trxNumber: trxNo,
+          trxType: 'OUT_PAYMENT',
+          trxDate: new Date().toISOString().slice(0, 10),
+          coaCashId: cashAcc.id,
+          coaContraId: apAcc.id,
+          pembelianId: purchase.id,
+          amount: String(amt.toFixed(2)),
+          notes: `Pembayaran utang ${purchase.purchaseNo}${supplier ? ' - ' + supplier.name : ''}`,
+          createdBy: session.id,
+        });
+        await postAutoJournal(tx, { referenceNo: trxNo, sourceModule: 'CASH', createdBy: session.id, lines: [
+          { accountCode: apAcc.accountCode, description: `Pembayaran utang usaha ${purchase.purchaseNo}`, debit: amt },
+          { accountCode: cashAcc.accountCode, description: `Pembayaran utang ke ${supplier?.name || 'supplier'}`, credit: amt },
+        ]});
+        const newRemaining = remaining - amt;
+        if (newRemaining <= 0.01) {
+          await tx.update(pembelian).set({ status: 'PAID' }).where(eq(pembelian.id, purchaseId));
         }
-        return { ok: true, paid, isFull };
+        return { ok: true, remaining: Math.max(0, newRemaining), isFull: newRemaining <= 0.01 };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'CREATE_MANUAL_JOURNAL') {
+      const { trxDate, referenceNo, description, lines } = body;
+      if (!Array.isArray(lines) || lines.length < 2) return badRequest('Minimal 2 baris jurnal (debit & kredit)');
+      const normLines = lines.map((l: any, idx: number) => {
+        const accountCode = String(l.accountCode || '').trim();
+        const desc = String(l.description || description || '').trim();
+        const debit = Number(l.debit || 0);
+        const credit = Number(l.credit || 0);
+        if (!accountCode) throw new Error(`Baris #${idx + 1}: accountCode wajib diisi`);
+        if (debit < 0 || credit < 0) throw new Error(`Baris #${idx + 1}: nominal tidak boleh negatif`);
+        if (debit === 0 && credit === 0) throw new Error(`Baris #${idx + 1}: debit atau kredit harus > 0`);
+        if (debit > 0 && credit > 0) throw new Error(`Baris #${idx + 1}: tidak boleh debit dan kredit sekaligus`);
+        return { accountCode, description: desc || `Jurnal Manual ${referenceNo || ''}`.trim(), debit, credit };
+      });
+      const totalDebit = normLines.reduce((s:number,l:any)=>s+Number(l.debit||0),0);
+      const totalCredit = normLines.reduce((s:number,l:any)=>s+Number(l.credit||0),0);
+      if (Math.abs(totalDebit - totalCredit) > 0.01) return badRequest(`Jurnal tidak balance. Debit=${totalDebit.toFixed(2)} Kredit=${totalCredit.toFixed(2)}`);
+      const ref = String(referenceNo || `MANUAL-${Date.now().toString().slice(-8)}`).trim();
+      const result = await db.transaction(async (tx) => {
+        const journalNo = await postAutoJournal(tx, {
+          referenceNo: ref,
+          sourceModule: 'CASH', // enum terbatas; gunakan CASH sebagai modul umum manual adjustment
+          createdBy: session.id,
+          trxDate: String(trxDate || new Date().toISOString().slice(0, 10)),
+          lines: normLines,
+        });
+        return { journalNo, referenceNo: ref };
       });
       return NextResponse.json({ success: true, ...result });
     }
@@ -1341,7 +1484,9 @@ export async function POST(req: NextRequest) {
         ? ['ADMIN', 'HOD'].includes(session.role)
         : entity === 'wms_orders'
           ? ['ADMIN', 'HOD', 'STAFF_ADMIN'].includes(session.role)
-          : session.role === 'ADMIN';
+          : entity === 'jurnal_saldo_awal'
+            ? ['ADMIN', 'FAT'].includes(session.role)
+            : session.role === 'ADMIN';
       if (!importAllowed) throw new Error('Akses import untuk entitas ' + entity + ' ditolak untuk role ' + session.role);
       const m = (mode || 'PREVIEW').toUpperCase();
       if (!['PREVIEW','COMMIT'].includes(m)) return badRequest('mode harus PREVIEW atau COMMIT');
@@ -1588,7 +1733,7 @@ export async function POST(req: NextRequest) {
             if (tanggal === 'INVALID') { preview.push(err(rowNum, refNo, 'Format tanggal tidak valid (gunakan YYYY-MM-DD)')); continue; }
             if (!tanggal) { preview.push(err(rowNum, refNo, 'Tanggal wajib diisi')); continue; }
             if (!accountCode) { preview.push(err(rowNum, refNo, 'Kode Akun wajib diisi')); continue; }
-            const akun = byCoa.get(accountCode.toLowerCase());
+            const akun = byCoa.get(accountCode.toLowerCase()) || resolveCoaAccount(dbCoa as any, accountCode);
             if (!akun) { preview.push(err(rowNum, refNo, 'Kode Akun "' + accountCode + '" tidak ditemukan di COA')); continue; }
             if (Number.isNaN(debit) || Number.isNaN(credit)) { preview.push(err(rowNum, refNo, 'Debit/Kredit harus angka')); continue; }
             const d = Number(debit || 0); const c = Number(credit || 0);
