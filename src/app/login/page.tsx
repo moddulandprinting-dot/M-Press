@@ -5,39 +5,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { LogIn, Mail, Lock, AlertCircle } from 'lucide-react';
 import BrandLogo from '@/components/BrandLogo';
 
-const MP_BLUE = '#0068B7';
-
-const DEMO_USERS = [
-  {
-    label: 'HOD / Super Admin',
-    email: 'admin@modulland.id',
-    password: 'admin123',
-    role: 'ADMIN',
-    color: '#0A3665',
-  },
-  {
-    label: 'Staff Admin CS',
-    email: 'staffadmin@modulland.id',
-    password: 'staff123',
-    role: 'STAFF_ADMIN',
-    color: MP_BLUE,
-  },
-  {
-    label: 'Operator Mesin',
-    email: 'operator@modulland.id',
-    password: 'op123',
-    role: 'OPERATOR',
-    color: '#F5A623',
-  },
-  {
-    label: 'Staff FAT',
-    email: 'fat@modulland.id',
-    password: 'fat123',
-    role: 'FAT',
-    color: '#009944',
-  },
-];
-
 type LoginModalProps = {
   isOpen: boolean;
   onClose: () => void;
@@ -62,11 +29,6 @@ function LoginModal({
   onSubmit,
 }: LoginModalProps) {
   if (!isOpen) return null;
-
-  const pickDemo = (u: (typeof DEMO_USERS)[number]) => {
-    onEmailChange(u.email);
-    onPasswordChange(u.password);
-  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
@@ -139,33 +101,11 @@ function LoginModal({
           <button
             type="submit"
             disabled={loading}
-            className={`w-full bg-[#0068B7] hover:bg-[#005291] text-white font-bold rounded-xl px-6 py-3.5 text-sm shadow-sm disabled:opacity-60 disabled:cursor-not-allowed transition active:bg-[#005291]`}
+            className={`w-full bg-[#0068B7] hover:bg-[#005291] text-white font-bold rounded-xl px-6 py-3.5 text-sm shadow-sm disabled:opacity-60 disabled:cursor-not-allowed transition active:bg-[#005291] flex items-center justify-center gap-2`}
           >
-            <LogIn className="w-4 h-4 mr-2" /> {loading ? 'Memproses...' : 'Masuk'}
+            <LogIn className="w-4 h-4" /> {loading ? 'Memproses...' : 'Masuk'}
           </button>
         </form>
-
-        <div className="mt-8 border-t border-[#E2E8F0] pt-6">
-          <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-3">
-            Akun Demo (klik untuk isi)
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {DEMO_USERS.map((u) => (
-              <button
-                key={u.email}
-                type="button"
-                onClick={() => pickDemo(u)}
-                className="text-left rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 hover:bg-[#F8FAFC] hover:border-[#0068B7] transition active:bg-[#F1F5F9]"
-              >
-                <div className="flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${u.color}`} />
-                  <span className="text-sm font-semibold text-[#0A3665]">{u.label}</span>
-                </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">{u.email}</div>
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );
@@ -175,8 +115,8 @@ function LoginInner() {
   const router = useRouter();
   const search = useSearchParams();
   const next = search.get('next') || '/';
-  const [email, setEmail] = useState(DEMO_USERS[0].email);
-  const [password, setPassword] = useState(DEMO_USERS[0].password);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
