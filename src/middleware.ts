@@ -3,6 +3,29 @@ import { jwtVerify } from 'jose';
 
 const SESSION_COOKIE = 'mpress_session';
 
+// Static asset paths that must be reachable without a session
+// (favicon, brand logo, and any common image extension).
+const PUBLIC_ASSET_RE = /\.(png|jpg|jpeg|svg|ico|gif)$/;
+
+function isPublicAssetPath(pathname: string) {
+  if (pathname === '/favicon.ico') return true;
+  if (pathname === '/icon.png' || pathname === '/logo-modduland.png') return true;
+  return PUBLIC_ASSET_RE.test(pathname);
+}
+
+function isPublicPath(pathname: string) {
+  if (
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/api/auth') ||
+    pathname.startsWith('/api/webhooks/wms') ||
+    pathname.startsWith('/_next') ||
+    pathname.startsWith('/public')
+  ) {
+    return true;
+  }
+  return isPublicAssetPath(pathname);
+}
+
 function getSecret() {
   const secret = process.env.AUTH_SECRET || process.env.MPRESS_API_TOKEN || 'mpress-dev-secret-change-me';
   return new TextEncoder().encode(secret);
@@ -22,15 +45,8 @@ async function hasValidSession(req: NextRequest) {
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Public paths
-  if (
-    pathname.startsWith('/login') ||
-    pathname.startsWith('/api/auth') ||
-    pathname.startsWith('/api/webhooks/wms') ||
-    pathname.startsWith('/_next') ||
-    pathname === '/favicon.ico' ||
-    pathname.startsWith('/public')
-  ) {
+  // Public paths (login, auth APIs, and static assets such as icons/logos)
+  if (isPublicPath(pathname)) {
     return NextResponse.next();
   }
 
@@ -47,5 +63,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|.*\\..*).*)'],
+  matcher: ['/((?!_next/static|_next/image).*)'],
 };

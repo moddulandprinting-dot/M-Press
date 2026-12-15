@@ -17,9 +17,11 @@ export const metadata: Metadata = {
   description:
     "Sistem Terpadu Eksekusi Produksi, Inventori 3-Ember, dan Akuntansi Manufaktur Percetakan MODULLAND",
   icons: {
-    icon: "/icon.png",
-    shortcut: "/icon.png",
-    apple: "/icon.png",
+    icon: [
+      { url: '/icon.png?v=2', type: 'image/png' },
+      { url: '/favicon.ico?v=2' },
+    ],
+    apple: '/icon.png?v=2',
   },
 };
 
