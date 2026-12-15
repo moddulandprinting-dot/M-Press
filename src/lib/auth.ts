@@ -12,6 +12,7 @@ export type SessionUser = {
 };
 
 function getSecret() {
+  assertAuthSecretConfigured();
   const secret = process.env.AUTH_SECRET || process.env.MPRESS_API_TOKEN || 'mpress-dev-secret-change-me';
   return new TextEncoder().encode(secret);
 }
@@ -56,6 +57,12 @@ export async function requireSession(): Promise<SessionUser> {
   return session;
 }
 
+function assertAuthSecretConfigured() {
+  if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SECRET) {
+    throw new Error('Konfigurasi server tidak aman: AUTH_SECRET wajib diisi di production.');
+  }
+}
+
 export function canAccess(role: SessionUser['role'], action: string) {
   if (role === 'ADMIN') return true; // God Mode: ADMIN has full access to all actions
 
@@ -84,6 +91,8 @@ export function canAccess(role: SessionUser['role'], action: string) {
     UPDATE_MACHINE_STATUS: ['HOD', 'OPERATOR'],
     PURCHASE_MATERIAL: ['FAT'],
     PAY_INVOICE: ['FAT'],
+    PAY_PURCHASE: ['FAT'],
+    CREATE_MANUAL_JOURNAL: ['FAT'],
   };
   const allowed = map[action];
   if (!allowed) return false;

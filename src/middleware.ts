@@ -27,6 +27,9 @@ function isPublicPath(pathname: string) {
 }
 
 function getSecret() {
+  if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SECRET) {
+    throw new Error('Konfigurasi server tidak aman: AUTH_SECRET wajib diisi di production.');
+  }
   const secret = process.env.AUTH_SECRET || process.env.MPRESS_API_TOKEN || 'mpress-dev-secret-change-me';
   return new TextEncoder().encode(secret);
 }

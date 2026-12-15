@@ -32,10 +32,24 @@ function badRequest(message: string, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
 
+function assertOperatorOwnsTask(session: { id: string; role: string }, task: { operatorId?: string | null } | null | undefined) {
+  if (session.role === 'OPERATOR' && task?.operatorId !== session.id) {
+    throw new Error('Akses ditolak: SPK ini bukan tugas Anda');
+  }
+}
+
+async function assertActiveSessionUser(sessionId: string) {
+  const [dbUser] = await db.select({ id: users.id, isActive: users.isActive }).from(users).where(eq(users.id, sessionId));
+  if (!dbUser || !dbUser.isActive) {
+    throw new Error('UNAUTHORIZED');
+  }
+}
+
 export async function GET() {
   try {
     const session = await getSession();
     if (!session) return unauthorized();
+    await assertActiveSessionUser(session.id);
 
     const [
       allUsers,
@@ -109,6 +123,7 @@ export async function POST(req: NextRequest) {
   try {
     const session = await getSession();
     if (!session) return unauthorized();
+    await assertActiveSessionUser(session.id);
 
     const body = await req.json();
     const { action } = body;
@@ -307,6 +322,7 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
         if (!task) throw new Error('Task SPK tidak ditemukan');
+        assertOperatorOwnsTask(session, task);
         if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
         if (task.startedAt) throw new Error('Produksi sudah dimulai sebelumnya');
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
@@ -352,14 +368,18 @@ export async function POST(req: NextRequest) {
     if (action === 'HOLD_PRODUCTION') {
       const { orderId, taskId, reason } = body;
       if (!orderId) return badRequest('orderId wajib diisi');
+      if (session.role === 'OPERATOR' && !taskId) return badRequest('taskId wajib diisi untuk operator');
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
         if (!['ASSIGNED', 'IN_PROGRESS'].includes(order.productionStatus)) throw new Error(`Status ${order.productionStatus} tidak bisa di-hold`);
         if (taskId) {
+          const [taskToHold] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
+          if (!taskToHold) throw new Error('Task SPK tidak ditemukan');
+          if (taskToHold.orderId !== orderId) throw new Error('Task tidak sesuai order');
+          assertOperatorOwnsTask(session, taskToHold);
           await tx.update(productionTasks).set({ issueCategory: reason || 'Kendala Produksi', notes: reason || 'Ditahan oleh HOD/Operator' }).where(eq(productionTasks.id, taskId));
-          const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
-          if (task?.machineId) await tx.update(machines).set({ status: 'IDLE' }).where(eq(machines.id, task.machineId));
+          if (taskToHold.machineId) await tx.update(machines).set({ status: 'IDLE' }).where(eq(machines.id, taskToHold.machineId));
         }
         await tx.update(wmsOrders).set({ productionStatus: 'ON_HOLD' }).where(eq(wmsOrders.id, orderId));
         return { ok: true };
@@ -370,14 +390,18 @@ export async function POST(req: NextRequest) {
     if (action === 'RESUME_PRODUCTION') {
       const { orderId, taskId } = body;
       if (!orderId) return badRequest('orderId wajib diisi');
+      if (session.role === 'OPERATOR' && !taskId) return badRequest('taskId wajib diisi untuk operator');
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
         if (order.productionStatus !== 'ON_HOLD') throw new Error(`Status ${order.productionStatus} tidak bisa dilanjutkan`);
         const [task] = taskId ? await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId)) : await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
-        const nextStatus = task?.startedAt ? 'IN_PROGRESS' : 'ASSIGNED';
-        if (task?.machineId && nextStatus === 'IN_PROGRESS') await tx.update(machines).set({ status: 'RUNNING' }).where(eq(machines.id, task.machineId));
-        if (task) await tx.update(productionTasks).set({ issueCategory: null, notes: 'Dilanjutkan oleh HOD' }).where(eq(productionTasks.id, task.id));
+        if (!task) throw new Error('Task SPK tidak ditemukan');
+        if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
+        assertOperatorOwnsTask(session, task);
+        const nextStatus = task.startedAt ? 'IN_PROGRESS' : 'ASSIGNED';
+        if (task.machineId && nextStatus === 'IN_PROGRESS') await tx.update(machines).set({ status: 'RUNNING' }).where(eq(machines.id, task.machineId));
+        await tx.update(productionTasks).set({ issueCategory: null, notes: 'Dilanjutkan oleh HOD' }).where(eq(productionTasks.id, task.id));
         await tx.update(wmsOrders).set({ productionStatus: nextStatus }).where(eq(wmsOrders.id, orderId));
         return { nextStatus };
       });
@@ -392,6 +416,7 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
         if (!task) throw new Error('Task SPK tidak ditemukan');
+        assertOperatorOwnsTask(session, task);
         if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
@@ -462,6 +487,8 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.id, taskId));
         if (!task) throw new Error('Task SPK tidak ditemukan');
+        assertOperatorOwnsTask(session, task);
+        if (!task.startedAt) throw new Error('Task belum dimulai, tidak bisa diselesaikan ke karantina QC');
         if (task.orderId !== orderId) throw new Error('Task tidak sesuai order');
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
@@ -838,7 +865,10 @@ export async function POST(req: NextRequest) {
         if (isFg) {
           const [p] = await tx.select().from(masterProduk).where(eq(masterProduk.id, produkId));
           if (!p) throw new Error('Produk tidak ditemukan');
-          targetName = p.name; sysQty = Number(p.currentStock); unitCost = Number(p.baseSellingPrice || 0); rack = null;
+          targetName = p.name;
+          sysQty = Number(p.currentStock);
+          unitCost = Number(p.avgCost || 0) > 0 ? Number(p.avgCost) : Number(p.standardCost || 0);
+          rack = null;
         } else {
           const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bahanId));
           if (!bhn) throw new Error('Bahan tidak ditemukan');
@@ -862,6 +892,15 @@ export async function POST(req: NextRequest) {
           if (diff !== 0) {
             if (isFg) {
               await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId, movementType: 'ADJUSTMENT_SO', referenceNo: soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
+              if (varianceVal > 0) {
+                await postAutoJournal(tx, { referenceNo: soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
+                  { accountCode: '5205', description: 'Selisih Kurang SO Barang Jadi ' + targetName, debit: varianceVal },
+                  { accountCode: '1143', description: 'Penyesuaian Stok Barang Jadi ' + targetName, credit: varianceVal },
+                ] : [
+                  { accountCode: '1143', description: 'Penyesuaian Lebih SO Barang Jadi ' + targetName, debit: varianceVal },
+                  { accountCode: '5205', description: 'Koreksi Selisih SO Barang Jadi ' + targetName, credit: varianceVal },
+                ]});
+              }
             } else {
               await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId, movementType: 'ADJUSTMENT_SO', referenceNo: soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
               await postAutoJournal(tx, { referenceNo: soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
@@ -1267,15 +1306,27 @@ export async function POST(req: NextRequest) {
       needAdmin();
       const { productCode,name,category,unit,baseSellingPrice,minStockThreshold,standardCost,notes,isActive,defaultSpecs,currentStock } = body;
       if(!productCode||!name||!unit) return badRequest('productCode,name,unit wajib diisi');
-      const result = await db.transaction(async (tx)=>{ const [p]=await tx.insert(masterProduk).values({ productCode,name,category: category||null,unit,baseSellingPrice:String(Number(baseSellingPrice||0)), minStockThreshold:String(Number(minStockThreshold||0)), standardCost:String(Number(standardCost||0)), notes: notes||null, isActive: typeof isActive==='boolean'?isActive:true, defaultSpecs: defaultSpecs||{}, currentStock:String(Number(currentStock||0)) }).returning(); return p; });
+      const result = await db.transaction(async (tx)=>{
+        const stdCost = Number(standardCost||0);
+        const [p]=await tx.insert(masterProduk).values({ productCode,name,category: category||null,unit,baseSellingPrice:String(Number(baseSellingPrice||0)), minStockThreshold:String(Number(minStockThreshold||0)), standardCost:String(stdCost.toFixed(2)), notes: notes||null, isActive: typeof isActive==='boolean'?isActive:true, defaultSpecs: defaultSpecs||{}, currentStock:String(Number(currentStock||0)), avgCost:String(stdCost.toFixed(2)) }).returning();
+        return p;
+      });
       return NextResponse.json({success:true, produk:result});
     }
     if (action === 'ADMIN_UPDATE_PRODUK') {
       needAdmin();
       const { produkId,productCode,name,category,unit,baseSellingPrice,minStockThreshold,standardCost,notes,isActive,defaultSpecs,currentStock } = body;
       if(!produkId) return badRequest('produkId wajib diisi');
-      const result = await db.transaction(async (tx)=>{ const [p]=await tx.select().from(masterProduk).where(eq(masterProduk.id,produkId)); if(!p) throw new Error('Produk tidak ditemukan');
-        await tx.update(masterProduk).set({ productCode:productCode??p.productCode,name:name??p.name,category:category ?? (p as any).category ?? null,unit:unit??p.unit,baseSellingPrice:baseSellingPrice!=null?String(Number(baseSellingPrice)):p.baseSellingPrice,minStockThreshold:minStockThreshold!=null?String(Number(minStockThreshold)):(p as any).minStockThreshold,standardCost:standardCost!=null?String(Number(standardCost)):(p as any).standardCost,notes:notes ?? (p as any).notes ?? null,isActive: typeof isActive==='boolean'?isActive:((p as any).isActive ?? true), defaultSpecs: defaultSpecs ?? p.defaultSpecs, currentStock: currentStock!=null?String(Number(currentStock)):p.currentStock }).where(eq(masterProduk.id,produkId)); return {ok:true}; });
+      const result = await db.transaction(async (tx)=>{
+        const [p]=await tx.select().from(masterProduk).where(eq(masterProduk.id,produkId)); if(!p) throw new Error('Produk tidak ditemukan');
+        const nextStandardCost = standardCost!=null ? Number(standardCost) : Number((p as any).standardCost || 0);
+        const patch:any = { productCode:productCode??p.productCode,name:name??p.name,category:category ?? (p as any).category ?? null,unit:unit??p.unit,baseSellingPrice:baseSellingPrice!=null?String(Number(baseSellingPrice)):p.baseSellingPrice,minStockThreshold:minStockThreshold!=null?String(Number(minStockThreshold)):(p as any).minStockThreshold,standardCost:String(nextStandardCost.toFixed(2)),notes:notes ?? (p as any).notes ?? null,isActive: typeof isActive==='boolean'?isActive:((p as any).isActive ?? true), defaultSpecs: defaultSpecs ?? p.defaultSpecs, currentStock: currentStock!=null?String(Number(currentStock)):p.currentStock };
+        if (Number((p as any).avgCost || 0) <= 0 && nextStandardCost > 0) {
+          patch.avgCost = String(nextStandardCost.toFixed(2));
+        }
+        await tx.update(masterProduk).set(patch).where(eq(masterProduk.id,produkId));
+        return {ok:true};
+      });
       return NextResponse.json({success:true,...result});
     }
     if (action === 'ADMIN_DELETE_PRODUK') {
@@ -1816,14 +1867,19 @@ export async function POST(req: NextRequest) {
             const mergedSpecs = { ...((existing?.defaultSpecs as any) || {}) };
             for (const k of ['material','size','color','finishing']) { const val = normStr((n.specs||{})[k]); if (val) mergedSpecs[k] = val; else if (mergedSpecs[k] == null) mergedSpecs[k] = ''; }
             if (!existing) {
-              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, category:n.category||null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), minStockThreshold:String(Number(n.min_stock_threshold||0)), standardCost:String(Number(n.standard_cost||0)), notes:n.notes||null, isActive: typeof n.is_active==='boolean'?n.is_active:true, defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)), quarantineStock:String(Number(n.quarantine_stock||0)), allocatedStock:String(Number(n.allocated_stock||0)) }).returning();
+              const stdCost = Number(n.standard_cost||0);
+              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, category:n.category||null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), minStockThreshold:String(Number(n.min_stock_threshold||0)), standardCost:String(stdCost.toFixed(2)), notes:n.notes||null, isActive: typeof n.is_active==='boolean'?n.is_active:true, defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)), quarantineStock:String(Number(n.quarantine_stock||0)), allocatedStock:String(Number(n.allocated_stock||0)), avgCost:String(stdCost.toFixed(2)) }).returning();
               const initQty = Number(n.current_stock||0);
               if (initQty > 0) {
                 await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:p.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+p.productCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(Number(n.standard_cost || n.base_selling_price||0).toFixed(2)), totalValue:String((initQty*Number(n.standard_cost || n.base_selling_price||0)).toFixed(2)), createdBy: session.id });
               }
               inserted++;
             } else {
-              const patch:any = { productCode:n.product_code, name:n.name, category:n.category ?? (existing as any).category ?? null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price ?? existing.baseSellingPrice)), minStockThreshold:String(Number(n.min_stock_threshold ?? (existing as any).minStockThreshold ?? 0)), standardCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? 0)), notes:n.notes ?? (existing as any).notes ?? null, isActive: typeof n.is_active==='boolean'?n.is_active:((existing as any).isActive ?? true), defaultSpecs: mergedSpecs };
+              const nextStandardCost = Number(n.standard_cost ?? (existing as any).standardCost ?? 0);
+              const patch:any = { productCode:n.product_code, name:n.name, category:n.category ?? (existing as any).category ?? null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price ?? existing.baseSellingPrice)), minStockThreshold:String(Number(n.min_stock_threshold ?? (existing as any).minStockThreshold ?? 0)), standardCost:String(nextStandardCost.toFixed(2)), notes:n.notes ?? (existing as any).notes ?? null, isActive: typeof n.is_active==='boolean'?n.is_active:((existing as any).isActive ?? true), defaultSpecs: mergedSpecs };
+              if (Number((existing as any).avgCost || 0) <= 0 && nextStandardCost > 0) {
+                patch.avgCost = String(nextStandardCost.toFixed(2));
+              }
               const newStock = n.current_stock==null ? null : Number(n.current_stock);
               if (newStock != null && Number(newStock) !== Number(existing.currentStock)) {
                 const diff = newStock - Number(existing.currentStock);

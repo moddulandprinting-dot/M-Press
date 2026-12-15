@@ -6,8 +6,13 @@ import { eq } from 'drizzle-orm';
 export async function POST(req: NextRequest) {
   let rawBody: any = {};
   try {
+    const webhookToken = process.env.MPRESS_API_TOKEN;
+    if (!webhookToken) {
+      return NextResponse.json({ error: 'Webhook token not configured' }, { status: 503 });
+    }
+
     const authHeader = req.headers.get('authorization');
-    const expectedToken = `Bearer ${process.env.MPRESS_API_TOKEN}`;
+    const expectedToken = `Bearer ${webhookToken}`;
 
     if (authHeader !== expectedToken) {
       return NextResponse.json({ error: 'Unauthorized: Invalid MPRESS_API_TOKEN' }, { status: 401 });
