@@ -70,7 +70,7 @@ export function downloadImportTemplate(entity: ImportEntity) {
   XLSX.utils.book_append_sheet(wb, ws, 'Template');
   // add note sheet
   const note = XLSX.utils.aoa_to_sheet([
-    ['Template Import M-PRESS MODDULAND'],
+    ['Template Import M-PRESS MODULLAND'],
     ['Entity', cfg.label],
     ['Catatan'],
     ['1. Jangan ubah nama header di baris 1.'],

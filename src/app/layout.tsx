@@ -13,12 +13,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "M-PRESS — MODDULAND",
-  description: "Modduland Production, Inventory & Financial Execution System",
+  title: "M-PRESS — Modulland Production, Inventory & Financial Execution System",
+  description:
+    "Sistem Terpadu Eksekusi Produksi, Inventori 3-Ember, dan Akuntansi Manufaktur Percetakan MODULLAND",
   icons: {
-    icon: "/logo-modduland.png",
-    shortcut: "/logo-modduland.png",
-    apple: "/logo-modduland.png",
+    icon: "/icon.png",
+    shortcut: "/icon.png",
+    apple: "/icon.png",
   },
 };
 
@@ -32,5 +33,3 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     </html>
   );
 }
-
-

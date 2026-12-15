@@ -67,7 +67,7 @@ async function seed() {
       { accountCode: '1162', accountName: 'PPh Pasal 23 Dibayar Dimuka', accountType: 'ASSET', normalBalance: 'DEBIT' },
       { accountCode: '2111', accountName: 'Utang Usaha Supplier', accountType: 'LIABILITY', normalBalance: 'CREDIT' },
       { accountCode: '2131', accountName: 'PPN Keluaran', accountType: 'LIABILITY', normalBalance: 'CREDIT' },
-      { accountCode: '3101', accountName: 'Modal Disetor MODDULAND', accountType: 'EQUITY', normalBalance: 'CREDIT' },
+      { accountCode: '3101', accountName: 'Modal Disetor MODULLAND', accountType: 'EQUITY', normalBalance: 'CREDIT' },
       { accountCode: '4101', accountName: 'Pendapatan Penjualan Percetakan', accountType: 'REVENUE', normalBalance: 'CREDIT' },
       { accountCode: '5101', accountName: 'Harga Pokok Penjualan (HPP)', accountType: 'COGS', normalBalance: 'DEBIT' },
       { accountCode: '5205', accountName: 'Beban Selisih & Susut Stock Opname', accountType: 'EXPENSE', normalBalance: 'DEBIT' },

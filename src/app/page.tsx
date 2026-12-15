@@ -168,7 +168,7 @@ export default function MPressApp() {
       <div className="flex">
         <aside className="hidden md:flex md:w-72 md:flex-col md:fixed md:inset-y-0 bg-[#0A3665] text-white border-r border-white/10 shadow-xl">
           <div className="px-5 py-4 border-b border-white/10">
-            <div className="flex items-center gap-3"><BrandLogo className="w-10 h-10" iconClassName="w-5 h-5" /><div><h1 className="font-bold text-lg leading-none">M-PRESS</h1><p className="text-[11px] text-[#7FB3E0]">MODDULAND ERP/MES</p></div></div>
+            <div className="flex items-center gap-3"><BrandLogo className="w-10 h-10" iconClassName="w-5 h-5" /><div><h1 className="font-bold text-lg leading-none">M-PRESS</h1><p className="text-[11px] text-[#7FB3E0]">MODULLAND ERP/MES</p></div></div>
             <div className="mt-3 text-xs text-slate-300">Login: <b className="text-white">{session?.name}</b></div>
             <div className="text-[11px] text-slate-300">Role: {session?.role} · Tampilan: {ROLE_LABELS[viewRole]}</div>
           </div>
@@ -189,7 +189,7 @@ export default function MPressApp() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-xl md:text-2xl font-bold text-[#0A3665]">{menus.find(m => m.key === menu)?.label}</h2>
-                <p className="text-sm text-slate-500">M-PRESS MODDULAND • {ROLE_LABELS[viewRole]}{canSwitchRole ? ` (Login: ${session?.role})` : ''}</p>
+                <p className="text-sm text-slate-500">M-PRESS MODULLAND • {ROLE_LABELS[viewRole]}{canSwitchRole ? ` (Login: ${session?.role})` : ''}</p>
               </div>
               {busy && <span className="text-xs font-semibold text-[#E85212] bg-orange-50 border border-orange-200 px-3 py-1 rounded-full">Memproses...</span>}
             </div>

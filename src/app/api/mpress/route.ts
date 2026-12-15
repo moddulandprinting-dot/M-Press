@@ -160,7 +160,7 @@ export async function POST(req: NextRequest) {
         if (exists) throw new Error('Gagal membuat nomor SPK stok yang unik');
         const [order] = await tx.insert(wmsOrders).values({
           wmsPoNumber: poNum,
-          clientName: 'STOK INTERNAL MODDULAND',
+          clientName: 'STOK INTERNAL MODULLAND',
           produkId: prod.id,
           itemName: prod.name,
           quantityOrdered: qty,
@@ -1744,7 +1744,7 @@ export async function POST(req: NextRequest) {
               exists = !!dup;
             }
             if (exists) throw new Error('Gagal membuat nomor SPK stok yang unik');
-            await tx.insert(wmsOrders).values({ wmsPoNumber:poNum, clientName:'STOK INTERNAL MODDULAND', produkId:n.produk_id, itemName:n.item_name, quantityOrdered:Number(n.target_qty), unit:n.unit, unitPrice:'0', deadline: n.deadline ? new Date(n.deadline) : null, specifications:{ source:'INTERNAL_STOCK', imported:true, notes:n.notes||'' }, productionStatus:'NEW_FROM_WMS', billingStatus:'UNBILLED', orderType:'INTERNAL_STOCK' });
+            await tx.insert(wmsOrders).values({ wmsPoNumber:poNum, clientName:'STOK INTERNAL MODULLAND', produkId:n.produk_id, itemName:n.item_name, quantityOrdered:Number(n.target_qty), unit:n.unit, unitPrice:'0', deadline: n.deadline ? new Date(n.deadline) : null, specifications:{ source:'INTERNAL_STOCK', imported:true, notes:n.notes||'' }, productionStatus:'NEW_FROM_WMS', billingStatus:'UNBILLED', orderType:'INTERNAL_STOCK' });
             inserted++;
           } else if (entity === 'jurnal_saldo_awal') {
             const journalNo = 'JU-IMP-' + Date.now().toString().slice(-8) + '-' + String(inserted+updated+1).padStart(3,'0');
