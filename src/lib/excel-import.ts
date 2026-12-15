@@ -1,6 +1,6 @@
 ﻿import * as XLSX from 'xlsx';
 
-export type ImportEntity = 'users'|'bahan'|'produk'|'bom'|'machines'|'customers'|'suppliers'|'coa'|'wms_orders'|'jurnal_saldo_awal';
+export type ImportEntity = 'users'|'bahan'|'produk'|'bom'|'machines'|'customers'|'suppliers'|'coa'|'wms_orders'|'jurnal_saldo_awal'|'internal_spk';
 
 export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: string[]; sample: Record<string, any> }> = {
   users: {
@@ -15,8 +15,8 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
   },
   produk: {
     label: 'Master Produk',
-    columns: ['Kode Produk', 'Nama Produk', 'Kategori', 'Satuan', 'Harga Jual Standar', 'Stok Minimum', 'Status', 'Keterangan', 'HPP Standar', 'Stok Saat Ini'],
-    sample: { 'Kode Produk':'MML-1', 'Nama Produk':'Modul Membaca Level 1', 'Kategori':'Modul', 'Satuan':'Pcs', 'Harga Jual Standar':5300, 'Stok Minimum':0, 'Status':'Aktif', 'Keterangan':'Produk', 'HPP Standar':0, 'Stok Saat Ini':0 },
+    columns: ['Kode Produk', 'Nama Produk', 'Kategori', 'Satuan', 'Harga Jual Standar', 'Stok Minimum', 'Status', 'Keterangan', 'HPP Standar', 'Stok Saat Ini', 'Stok Karantina', 'Stok Alokasi'],
+    sample: { 'Kode Produk':'MML-1', 'Nama Produk':'Modul Membaca Level 1', 'Kategori':'Modul', 'Satuan':'Pcs', 'Harga Jual Standar':5300, 'Stok Minimum':0, 'Status':'Aktif', 'Keterangan':'Produk', 'HPP Standar':0, 'Stok Saat Ini':0, 'Stok Karantina':0, 'Stok Alokasi':0 },
   },
   bom: {
     label: 'Resep BOM',
@@ -53,6 +53,11 @@ export const IMPORT_ENTITIES: Record<ImportEntity, { label: string; columns: str
     columns: ['No Referensi', 'Tanggal', 'Kode Akun', 'Keterangan', 'Debit', 'Kredit'],
     sample: { 'No Referensi':'SA-2026-001', 'Tanggal':'2026-01-01', 'Kode Akun':'1-101', 'Keterangan':'Saldo awal kas', 'Debit':10000000, 'Kredit':0 },
   },
+  internal_spk: {
+    label: 'SPK Target Stok Internal',
+    columns: ['Kode Produk', 'Target Qty', 'Deadline', 'Catatan'],
+    sample: { 'Kode Produk':'MML-1', 'Target Qty':1000, 'Deadline':'2026-12-31', 'Catatan':'Target stok modul untuk minggu ini' },
+  },
 };
 
 export function downloadImportTemplate(entity: ImportEntity) {
@@ -77,6 +82,16 @@ export function downloadImportTemplate(entity: ImportEntity) {
   XLSX.writeFile(wb, `template-import-${entity}.xlsx`);
 }
 
+export function exportToExcel(filename: string, sheetName: string, rows: any[]) {
+  const safeRows = Array.isArray(rows) && rows.length > 0 ? rows : [{ Info: 'Tidak ada data' }];
+  const ws = XLSX.utils.json_to_sheet(safeRows);
+  const wb = XLSX.utils.book_new();
+  const safeSheetName = String(sheetName || 'Sheet1').slice(0, 31).replace(/[^a-zA-Z0-9 _-]/g, ' ');
+  XLSX.utils.book_append_sheet(wb, ws, safeSheetName || 'Sheet1');
+  const safeFilename = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  XLSX.writeFile(wb, safeFilename);
+}
+
 function normalizeHeader(h: any) {
   return String(h ?? '').trim().toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
 }
@@ -97,6 +112,7 @@ const HEADER_ALIASES: Record<string, string> = {
   stok_minimum: 'min_stock_threshold', min_stok: 'min_stock_threshold',
   harga_pokok: 'moving_avg_cost', hpp_rata_rata: 'moving_avg_cost', harga_beli: 'moving_avg_cost',
   stok_saat_ini: 'current_stock', stok: 'current_stock', stok_awal: 'current_stock',
+  stok_karantina: 'quarantine_stock', stok_alokasi: 'allocated_stock', stok_teralokasi: 'allocated_stock',
   keterangan: 'description', catatan: 'notes',
   status: 'status',
   kode_produk: 'product_code', nama_produk: 'name',

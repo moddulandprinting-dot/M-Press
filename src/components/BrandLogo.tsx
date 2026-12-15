@@ -6,7 +6,7 @@ export default function BrandLogo({ className = 'w-9 h-9', iconClassName = 'w-5 
   const [failed, setFailed] = useState(false);
   if (failed) {
     return (
-      <div className={`bg-emerald-500 text-slate-950 rounded-lg flex items-center justify-center ${className}`}>
+      <div className={`text-white rounded-xl flex items-center justify-center bg-gradient-to-br from-[#0068B7] to-[#0A3665] ${className}`}>
         <Printer className={iconClassName} />
       </div>
     );
@@ -15,7 +15,7 @@ export default function BrandLogo({ className = 'w-9 h-9', iconClassName = 'w-5 
     <img
       src="/logo-modduland.png"
       alt="Logo MODDULAND"
-      className={`${className} rounded-lg object-contain bg-white p-0.5`}
+      className={`${className} rounded-xl object-contain bg-white p-0.5 border border-[#E2E8F0]`}
       onError={() => setFailed(true)}
     />
   );

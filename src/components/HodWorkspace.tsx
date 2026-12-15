@@ -1,9 +1,10 @@
 ﻿'use client';
 import React, { useMemo, useState } from 'react';
+import { downloadImportTemplate, exportToExcel, parseImportFile, type ImportEntity } from '@/lib/excel-import';
 
 function fmt(n: any) { return Number(n || 0).toLocaleString('id-ID'); }
 function badge(status: string) {
-  const map: Record<string,string> = { NEW_FROM_WMS:'bg-amber-50 text-amber-700', ASSIGNED:'bg-blue-50 text-blue-700', IN_PROGRESS:'bg-indigo-50 text-indigo-700', ON_HOLD:'bg-rose-50 text-rose-700', READY_TO_SHIP:'bg-emerald-50 text-emerald-700', DELIVERED:'bg-slate-100 text-slate-700', FINISHING_QC:'bg-purple-50 text-purple-700' };
+  const map: Record<string,string> = { NEW_FROM_WMS:'bg-amber-50 text-amber-700', ASSIGNED:'bg-blue-50 text-blue-700', IN_PROGRESS:'bg-indigo-50 text-indigo-700', ON_HOLD:'bg-rose-50 text-rose-700', READY_TO_SHIP:'bg-emerald-50 text-emerald-700', DELIVERED:'bg-slate-100 text-slate-700', FINISHING_QC:'bg-purple-50 text-purple-700', AWAITING_QC:'bg-orange-50 text-[#E85212]', CONFIRMED_ALLOCATED:'bg-blue-50 text-[#0068B7]', STOCKED:'bg-emerald-50 text-[#009944]' };
   return <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${map[status]||'bg-slate-100 text-slate-700'}`}>{status}</span>;
 }
 
@@ -13,6 +14,50 @@ function ModalShell({title, children, onClose}:any) {
       <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-auto p-5" onClick={(e)=>e.stopPropagation()}>
         <div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button></div>
         {children}
+      </div>
+    </div>
+  );
+}
+
+function ImportModal({ open, onClose, entity, title, busy, onCommit, preview, summary, onFile }: any) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-5xl max-h-[92vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-4 gap-3">
+          <div><h3 className="font-bold text-lg text-[#0A3665]">{title}</h3><p className="text-xs text-slate-500">Upload .xlsx/.csv, periksa *preview* validasi, lalu simpan baris valid.</p></div>
+          <button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center mb-4">
+          <button onClick={() => downloadImportTemplate(entity)} className="px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-semibold">Download Template (.xlsx)</button>
+          <label className="px-3 py-2.5 rounded-xl bg-[#0068B7] hover:bg-[#005291] text-white text-xs font-semibold cursor-pointer">
+            Pilih File Excel/CSV
+            <input type="file" accept=".xlsx,.csv" className="hidden" onChange={onFile} />
+          </label>
+          {preview?.length > 0 && <button disabled={busy || !summary || summary.valid === 0} onClick={onCommit} className="px-3 py-2.5 rounded-xl bg-[#009944] text-white text-xs font-semibold disabled:opacity-50">Simpan & Jalankan Import ({summary?.valid || 0} baris valid)</button>}
+        </div>
+        {summary && <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mb-4 text-xs">
+          <div className="bg-slate-50 border border-[#E2E8F0] rounded-xl p-2"><div className="text-slate-500">Total Baris</div><div className="font-bold text-lg">{summary.total}</div></div>
+          <div className="bg-emerald-50 border border-[#E2E8F0] rounded-xl p-2"><div className="text-[#009944]">Insert Baru</div><div className="font-bold text-lg text-[#009944]">{summary.insert}</div></div>
+          <div className="bg-blue-50 border border-[#E2E8F0] rounded-xl p-2"><div className="text-[#0068B7]">Update</div><div className="font-bold text-lg text-[#0068B7]">{summary.update}</div></div>
+          <div className="bg-rose-50 border border-[#E2E8F0] rounded-xl p-2"><div className="text-[#E4007F]">Error</div><div className="font-bold text-lg text-[#E4007F]">{summary.error}</div></div>
+          <div className="bg-amber-50 border border-[#E2E8F0] rounded-xl p-2"><div className="text-[#E85212]">Valid</div><div className="font-bold text-lg">{summary.valid}</div></div>
+        </div>}
+        <div className="overflow-x-auto border border-[#E2E8F0] rounded-xl">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50"><tr><th className="p-2 text-left">Row</th><th className="p-2 text-left">Key</th><th className="p-2 text-left">Status</th><th className="p-2 text-left">Pesan</th></tr></thead>
+            <tbody className="divide-y">
+              {(preview || []).map((r: any, idx: number) => (
+                <tr key={idx} className={r.status === 'ERROR' ? 'bg-rose-50/40' : r.status === 'UPDATE' ? 'bg-blue-50/30' : 'bg-emerald-50/20'}>
+                  <td className="p-2 font-mono">{r.rowNum}</td><td className="p-2 font-mono">{r.key || '-'}</td>
+                  <td className="p-2"><span className="px-2 py-0.5 rounded-full font-semibold bg-slate-100">{r.status}</span></td>
+                  <td className="p-2">{r.message}</td>
+                </tr>
+              ))}
+              {(!preview || preview.length === 0) && <tr><td className="p-4 text-slate-500" colSpan={4}>Belum ada file di-*preview*. Unduh template lalu unggah file berisi.</td></tr>}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
@@ -34,6 +79,48 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
   const [reassignModal, setReassignModal] = useState<any>(null);
   const [reassignForm, setReassignForm] = useState<any>({});
   const [selectedSoId, setSelectedSoId] = useState<string>('');
+  const [qcFormMap, setQcFormMap] = useState<Record<string, { passed: string; rejected: string; notes: string }>>({});
+  const [stockOrderOpen, setStockOrderOpen] = useState(false);
+  const [stockForm, setStockForm] = useState<any>({ produkId: '', quantityOrdered: '', deadline: '', notes: '' });
+
+  // Import SPK stok internal (HOD/ADMIN)
+  const [importEntity, setImportEntity] = useState<ImportEntity | null>(null);
+  const [importRows, setImportRows] = useState<any[]>([]);
+  const [importPreview, setImportPreview] = useState<any[]>([]);
+  const [importSummary, setImportSummary] = useState<any>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const openImport = (entity: ImportEntity) => { setImportEntity(entity); setImportRows([]); setImportPreview([]); setImportSummary(null); };
+  const closeImport = () => { setImportEntity(null); setImportRows([]); setImportPreview([]); setImportSummary(null); };
+  const runImportPreview = async (entity: ImportEntity, rows: any[]) => {
+    setImportBusy(true);
+    try {
+      const res = await fetch('/api/mpress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ADMIN_IMPORT_DATA', entity, mode: 'PREVIEW', rows }) });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || 'Preview gagal');
+      setImportPreview(json.rows || []); setImportSummary(json.summary || null);
+    } catch (e: any) { alert(e.message || 'Preview import gagal'); }
+    finally { setImportBusy(false); }
+  };
+  const handleImportFile = async (e: any) => {
+    const file = e.target.files?.[0];
+    if (!file || !importEntity) return;
+    try { const rows = await parseImportFile(file); setImportRows(rows); await runImportPreview(importEntity, rows); }
+    catch (err: any) { alert(err.message || 'Gagal membaca file'); }
+    finally { e.target.value = ''; }
+  };
+  const commitImport = async () => {
+    if (!importEntity || importRows.length === 0) return;
+    if (!confirm('Jalankan import SPK stok untuk baris valid?')) return;
+    setImportBusy(true);
+    try {
+      const res = await fetch('/api/mpress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'ADMIN_IMPORT_DATA', entity: importEntity, mode: 'COMMIT', rows: importRows }) });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || 'Import gagal');
+      alert('Import selesai. Insert: ' + (json.committed?.inserted || 0) + ', Update: ' + (json.committed?.updated || 0));
+      window.location.reload();
+    } catch (err: any) { alert(err.message || 'Import gagal'); }
+    finally { setImportBusy(false); }
+  };
 
   const orders = data.orders || [];
   const tasks = data.tasks || [];
@@ -45,6 +132,49 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
   const ledger = data.ledger || [];
   const sos = data.stockOpnames || [];
   const soItems = data.stockOpnameItems || [];
+
+  const handleInternalFile = async (e: any) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportEntity('internal_spk');
+    try { const rows = await parseImportFile(file); setImportRows(rows); await runImportPreview('internal_spk', rows); }
+    catch (err: any) { alert(err.message || 'Gagal membaca file'); }
+    finally { e.target.value = ''; }
+  };
+  const exportProduksi = () => exportToExcel('laporan-produksi.xlsx', 'Produksi', orders.map((o: any) => ({
+    'No PO/SPK': o.wmsPoNumber, Jenis: o.orderType === 'INTERNAL_STOCK' ? 'Stok Internal' : 'Pesanan Pelanggan',
+    Klien: o.clientName, Item: o.itemName, Qty: o.quantityOrdered, Satuan: o.unit,
+    'Status Produksi': o.productionStatus, 'Status Tagihan': o.billingStatus, Deadline: o.deadline || '-',
+  })));
+
+  const stockToolbar = (
+    <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4 flex flex-wrap gap-2 items-center">
+      <button disabled={busy} onClick={() => setStockOrderOpen(true)} className="px-4 py-3 min-h-[48px] rounded-xl bg-[#E85212] text-white text-sm font-bold disabled:opacity-50">+ Buat SPK Target Stok</button>
+      <button onClick={() => downloadImportTemplate('internal_spk')} className="px-4 py-3 min-h-[48px] rounded-xl bg-white border border-[#E2E8F0] text-sm font-semibold text-[#0A3665]">Template SPK Stok (.xlsx)</button>
+      <label className="px-4 py-3 min-h-[48px] inline-flex items-center rounded-xl bg-white border border-[#E85212] text-[#E85212] text-sm font-semibold cursor-pointer">
+        Import SPK Stok (.xlsx)
+        <input type="file" accept=".xlsx,.csv" className="hidden" onChange={handleInternalFile} />
+      </label>
+      <button onClick={exportProduksi} className="px-4 py-3 min-h-[48px] rounded-xl bg-[#009944] text-white text-sm font-semibold">Export Produksi (.xlsx)</button>
+    </div>
+  );
+
+  const stockOrderModal = stockOrderOpen && (
+    <ModalShell title="Buat SPK Target Stok Internal" onClose={() => setStockOrderOpen(false)}>
+      <div className="grid md:grid-cols-2 gap-3">
+        <label className="text-sm md:col-span-2"><span className="text-slate-600 text-xs font-medium">Produk *</span><select value={stockForm.produkId || ''} onChange={(e) => setStockForm({ ...stockForm, produkId: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white"><option value="">— Pilih produk —</option>{produk.map((p: any) => <option key={p.id} value={p.id}>{p.productCode} — {p.name} (Aktif: {fmt(p.currentStock)} {p.unit})</option>)}</select></label>
+        <label className="text-sm"><span className="text-slate-600 text-xs font-medium">Target Qty *</span><input type="number" min="1" value={stockForm.quantityOrdered || ''} onChange={(e) => setStockForm({ ...stockForm, quantityOrdered: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm" placeholder="1000" /></label>
+        <label className="text-sm"><span className="text-slate-600 text-xs font-medium">Deadline (opsional)</span><input type="datetime-local" value={stockForm.deadline || ''} onChange={(e) => setStockForm({ ...stockForm, deadline: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm" /></label>
+        <label className="text-sm md:col-span-2"><span className="text-slate-600 text-xs font-medium">Catatan</span><textarea value={stockForm.notes || ''} onChange={(e) => setStockForm({ ...stockForm, notes: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm min-h-[80px]" placeholder="Alasan target stok (opsional)" /></label>
+        <div className="md:col-span-2 flex justify-end gap-2">
+          <button onClick={() => setStockOrderOpen(false)} className="px-4 py-2.5 rounded-xl bg-slate-100 text-sm font-semibold">Batal</button>
+          <button disabled={busy || !stockForm.produkId || !(Number(stockForm.quantityOrdered) > 0)} onClick={async () => { await runAction({ action: 'CREATE_INTERNAL_STOCK_ORDER', produkId: stockForm.produkId, quantityOrdered: Number(stockForm.quantityOrdered), deadline: stockForm.deadline ? new Date(stockForm.deadline).toISOString() : undefined, notes: stockForm.notes || '' }); setStockOrderOpen(false); setStockForm({ produkId: '', quantityOrdered: '', deadline: '', notes: '' }); }} className="px-4 py-2.5 rounded-xl bg-[#E85212] text-white text-sm font-bold disabled:opacity-50">Buat SPK Stok</button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+
+  const importModalEl = <ImportModal open={!!importEntity} onClose={closeImport} entity={importEntity} title="Import SPK Target Stok Internal" busy={importBusy} preview={importPreview} summary={importSummary} onFile={handleImportFile} onCommit={commitImport} />;
 
   const lowStock = bahan.filter((b:any)=>Number(b.currentStock) <= Number(b.minStockThreshold));
   const urgentOrders = [...orders].filter((o:any)=>['NEW_FROM_WMS','ASSIGNED','IN_PROGRESS','ON_HOLD'].includes(o.productionStatus)).sort((a:any,b:any)=>new Date(a.deadline||a.createdAt).getTime()-new Date(b.deadline||b.createdAt).getTime()).slice(0,6);
@@ -76,15 +206,24 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
 
 
   if (menu === 'dashboard') {
+    const qcCount = orders.filter((o:any)=>o.productionStatus==='AWAITING_QC').length;
+    const waitingStock = orders.filter((o:any)=>{ if(o.orderType==='INTERNAL_STOCK' || o.productionStatus!=='NEW_FROM_WMS') return false; const p=produk.find((x:any)=>x.id===o.produkId); return !p || Number(p.currentStock||0) < Number(o.quantityOrdered||0); }).length;
+    const runningSpk = orders.filter((o:any)=>['ASSIGNED','IN_PROGRESS'].includes(o.productionStatus)).length;
+    const totalActive = produk.reduce((s:number,p:any)=>s+Number(p.currentStock||0),0);
     return <div className="space-y-4">
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          ['Order Baru WMS', orders.filter((o:any)=>o.productionStatus==='NEW_FROM_WMS').length, 'text-amber-600'],
-          ['Sedang Cetak (WIP)', orders.filter((o:any)=>['ASSIGNED','IN_PROGRESS'].includes(o.productionStatus)).length, 'text-blue-600'],
-          ['Kendala (ON_HOLD)', orders.filter((o:any)=>o.productionStatus==='ON_HOLD').length, 'text-rose-600'],
-          ['Siap Kirim', orders.filter((o:any)=>o.productionStatus==='READY_TO_SHIP').length, 'text-emerald-600'],
-          ['Mesin Aktif', `${machines.filter((m:any)=>m.status==='RUNNING').length}/${machines.length}`, 'text-slate-800'],
-        ].map(([label,val,cls]:any)=>(<div key={label} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm"><p className="text-xs text-slate-500">{label}</p><p className={`text-2xl font-bold ${cls}`}>{val}</p></div>))}
+          ['Perlu Approval QC', qcCount, '#E85212'],
+          ['Pesanan Menunggu Stok', waitingStock, '#E4007F'],
+          ['SPK Berjalan', runningSpk, '#0068B7'],
+          ['Stok Aktif Total', fmt(totalActive), '#009944'],
+        ].map(([label,val,color]:any)=>(<div key={label} className="bg-white p-4 rounded-2xl border-2 shadow-sm" style={{borderColor: color+'66'}}><p className="text-xs font-semibold text-slate-500">{label}</p><p className="text-2xl md:text-3xl font-bold mt-1" style={{color}}>{val}</p></div>))}
+      </div>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <span className="px-3 py-1.5 rounded-full bg-amber-50 text-amber-700 font-semibold">Order Baru WMS: {orders.filter((o:any)=>o.productionStatus==='NEW_FROM_WMS').length}</span>
+        <span className="px-3 py-1.5 rounded-full bg-rose-50 text-rose-700 font-semibold">Kendala: {orders.filter((o:any)=>o.productionStatus==='ON_HOLD').length}</span>
+        <span className="px-3 py-1.5 rounded-full bg-emerald-50 text-[#009944] font-semibold">Siap Kirim: {orders.filter((o:any)=>o.productionStatus==='READY_TO_SHIP').length}</span>
+        <span className="px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 font-semibold">Mesin Aktif: {machines.filter((m:any)=>m.status==='RUNNING').length}/{machines.length}</span>
       </div>
       <div className="grid md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
@@ -100,11 +239,40 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
   }
 
   if (menu === 'orders') {
-    const incoming = orders.filter((o:any)=>o.productionStatus==='NEW_FROM_WMS');
+    const incoming = orders.filter((o:any)=>o.productionStatus==='NEW_FROM_WMS' && o.orderType!=='INTERNAL_STOCK');
+    const internalOrders = orders.filter((o:any)=>o.orderType==='INTERNAL_STOCK');
     return <div className="space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex items-center justify-between gap-3">
-        <div><h3 className="font-bold">Order Masuk dari WMS (NEW_FROM_WMS)</h3><p className="text-sm text-slate-500">Review spesifikasi, verifikasi desain, cek simulasi BOM, lalu terbitkan SPK.</p></div>
-        <button disabled={busy} onClick={()=>runAction({action:'SIMULATE_WMS_PO'})} className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded-lg disabled:opacity-50">Simulasi Order WMS</button>
+      {stockToolbar}
+      {stockOrderModal}
+      {importModalEl}
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4">
+        <h3 className="font-bold text-[#0A3665]">SPK Target Stok Internal</h3>
+        <p className="text-sm text-slate-500 mb-3">Produksi nyetok untuk mengisi Stok Aktif. Terbitkan SPK dari sini, hasil cetak masuk karantina QC lalu menunggu Approval QC.</p>
+        {internalOrders.length===0 && <p className="text-sm text-slate-500">Belum ada SPK target stok. Gunakan tombol + Buat SPK Target Stok di atas.</p>}
+        <div className="space-y-3">
+          {internalOrders.map((order:any)=>(
+            <div key={order.id} className="border border-orange-200 bg-orange-50/40 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs bg-white px-2 py-1 rounded-lg font-bold border border-[#E2E8F0]">{order.wmsPoNumber}</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#E85212] text-white font-bold">STOK INTERNAL</span>
+                {badge(order.productionStatus)}
+                <span className="text-xs text-slate-500">Target: {fmt(order.quantityOrdered)} {order.unit}{order.deadline ? ` · Deadline ${new Date(order.deadline).toLocaleDateString('id-ID')}` : ''}</span>
+              </div>
+              <div className="font-semibold text-[#0A3665]">{order.itemName}</div>
+              {order.productionStatus==='NEW_FROM_WMS' && (
+                <div className="grid md:grid-cols-3 gap-2">
+                  <select className="border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white" value={selMachine[order.id]||machines[0]?.id||''} onChange={(e)=>setSelMachine({...selMachine,[order.id]:e.target.value})}>{machines.map((m:any)=>(<option key={m.id} value={m.id}>{m.name} ({m.status})</option>))}</select>
+                  <select className="border border-slate-300 rounded-xl px-3 py-2.5 text-sm bg-white" value={selOperator[order.id]||operators[0]?.id||''} onChange={(e)=>setSelOperator({...selOperator,[order.id]:e.target.value})}>{operators.map((op:any)=>(<option key={op.id} value={op.id}>{op.name}</option>))}</select>
+                  <button disabled={busy} onClick={()=>runAction({action:'ASSIGN_SPK', orderId:order.id, machineId: selMachine[order.id]||machines[0]?.id, operatorId: selOperator[order.id]||operators[0]?.id, taskStage:'PRINTING'})} className="bg-[#E85212] hover:opacity-90 text-white rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-50">Terbitkan SPK Stok</button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4 flex items-center justify-between gap-3">
+        <div><h3 className="font-bold text-[#0A3665]">Order Pelanggan Masuk (NEW_FROM_WMS)</h3><p className="text-sm text-slate-500">Review spesifikasi, verifikasi desain, cek simulasi BOM, lalu terbitkan SPK (jalur warisan) atau konfirmasi alokasi stok oleh Staff Admin.</p></div>
+        <button disabled={busy} onClick={()=>runAction({action:'SIMULATE_WMS_PO'})} className="bg-[#0068B7] hover:bg-[#005291] text-white text-sm font-semibold px-4 py-3 rounded-xl disabled:opacity-50">Simulasi Order WMS</button>
       </div>
       {incoming.length===0 && <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Belum ada order baru dari WMS.</div>}
       {incoming.map((order:any)=>{
@@ -155,7 +323,10 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
   }
   if (menu === 'spk') {
     return <div className="space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4"><h3 className="font-bold">Jadwal & Distribusi SPK</h3><p className="text-sm text-slate-500">Kontrol HOD: tahan (ON_HOLD), lanjutkan, reassign, batalkan SPK salah, buat tahap lanjutan, dan selesaikan tahap dengan form terstruktur.</p></div>
+      {stockToolbar}
+      {stockOrderModal}
+      {importModalEl}
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4"><h3 className="font-bold text-[#0A3665]">Jadwal & Distribusi SPK</h3><p className="text-sm text-slate-500">Kontrol HOD: tahan (ON_HOLD), lanjutkan, reassign, batalkan SPK salah, buat tahap lanjutan, dan selesaikan tahap dengan form terstruktur.</p></div>
       {tasks.length===0 && <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500">Belum ada SPK.</div>}
       {tasks.map((t:any)=>{
         const order = orders.find((o:any)=>o.id===t.orderId);
@@ -164,24 +335,24 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
         const canCancel = !t.startedAt && !t.completedAt;
         return <div key={t.id} className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-            <div><div className="flex items-center gap-2 flex-wrap"><span className="font-mono text-xs bg-slate-100 px-2 py-1 rounded font-bold">{t.spkNumber}</span>{badge(order.productionStatus)}<span className="text-xs text-slate-500">Tahap: {t.taskStage}</span>{t.completedAt && <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">SELESAI</span>}</div><div className="font-semibold mt-1">{order.itemName} <span className="text-slate-400 font-normal">({order.wmsPoNumber})</span></div><div className="text-xs text-slate-500">Qty: {fmt(order.quantityOrdered)} {order.unit} • Mesin: {machines.find((m:any)=>m.id===t.machineId)?.name || '-'} • Operator: {(data.users||[]).find((u:any)=>u.id===t.operatorId)?.name || '-'}</div>{t.issueCategory && <div className="text-xs text-rose-700 mt-1">Kendala: {t.issueCategory} {t.notes?`- ${t.notes}`:''}</div>}</div>
+            <div><div className="flex items-center gap-2 flex-wrap"><span className="font-mono text-xs bg-slate-100 px-2 py-1 rounded font-bold">{t.spkNumber}</span>{badge(order.productionStatus)}{order.orderType==='INTERNAL_STOCK' && <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#E85212] text-white font-bold">STOK INTERNAL</span>}<span className="text-xs text-slate-500">Tahap: {t.taskStage}</span>{t.completedAt && <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">SELESAI</span>}</div><div className="font-semibold mt-1">{order.itemName} <span className="text-slate-400 font-normal">({order.wmsPoNumber})</span></div><div className="text-xs text-slate-500">Qty: {fmt(order.quantityOrdered)} {order.unit} • Mesin: {machines.find((m:any)=>m.id===t.machineId)?.name || '-'} • Operator: {(data.users||[]).find((u:any)=>u.id===t.operatorId)?.name || '-'}</div>{t.issueCategory && <div className="text-xs text-rose-700 mt-1">Kendala: {t.issueCategory} {t.notes?`- ${t.notes}`:''}</div>}</div>
           </div>
           <div className="flex flex-col md:flex-row gap-2 md:items-center flex-wrap">
             {['ASSIGNED','IN_PROGRESS'].includes(order.productionStatus) && <><input className="border border-slate-300 rounded-lg px-3 py-2 text-sm md:w-72" placeholder="Alasan kendala (untuk Hold)" value={holdReason[t.id]||''} onChange={(e)=>setHoldReason({...holdReason,[t.id]:e.target.value})} /><button disabled={busy} onClick={()=>runAction({action:'HOLD_PRODUCTION', orderId:order.id, taskId:t.id, reason: holdReason[t.id]||'Kendala mesin/material'})} className="px-3 py-2 rounded-lg text-sm font-semibold bg-rose-600 text-white disabled:opacity-50">Tahan / Hold</button></>}
             {order.productionStatus==='ON_HOLD' && <button disabled={busy} onClick={()=>runAction({action:'RESUME_PRODUCTION', orderId:order.id, taskId:t.id})} className="px-3 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white disabled:opacity-50">Lanjutkan (Resume)</button>}
             {canReassign && <button disabled={busy} onClick={()=>{ setReassignModal(t); setReassignForm({ machineId: t.machineId || machines[0]?.id || '', operatorId: t.operatorId || operators[0]?.id || '', notes: '' }); }} className="px-3 py-2 rounded-lg text-sm font-semibold bg-amber-100 text-amber-800 disabled:opacity-50">Reassign Mesin/Operator</button>}
             {canCancel && <button disabled={busy} onClick={()=>{ const reason = prompt('Alasan batal SPK:','Salah terbit SPK'); if(reason!==null) runAction({action:'CANCEL_SPK', taskId:t.id, reason}); }} className="px-3 py-2 rounded-lg text-sm font-semibold bg-slate-100 text-slate-800 disabled:opacity-50">Batal SPK</button>}
-            {['IN_PROGRESS','ON_HOLD'].includes(order.productionStatus) && !t.completedAt && <button disabled={busy} onClick={()=>{ setFinishModal({ task:t, order }); setFinishForm({ actualQty: String(order.quantityOrdered), wasteQty:'0', rackCode: order.storageRackCode || 'FG-RAK-01', qcNotes:'' }); }} className="px-3 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white disabled:opacity-50">Selesaikan Tahap (Form QC)</button>}
+            {['IN_PROGRESS','ON_HOLD'].includes(order.productionStatus) && !t.completedAt && <button disabled={busy} onClick={()=>{ setFinishModal({ task:t, order }); setFinishForm({ actualQty: String(order.quantityOrdered), wasteQty:'0', rackCode: order.storageRackCode || 'FG-RAK-01', qcNotes:'' }); }} className="px-3 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white disabled:opacity-50">Selesaikan & Kirim ke Karantina QC</button>}
             {!['DELIVERED'].includes(order.productionStatus) && <button disabled={busy} onClick={()=>{ setReassignModal({ ...t, nextStage:true, orderId: order.id }); setReassignForm({ stage: t.taskStage==='PRINTING'?'FINISHING':t.taskStage==='FINISHING'?'QC':'PRINTING', machineId: machines[0]?.id||'', operatorId: operators[0]?.id||'', notes:'' }); }} className="px-3 py-2 rounded-lg text-sm font-semibold bg-indigo-50 text-indigo-700 disabled:opacity-50">Buat SPK Tahap Lanjut</button>}
           </div>
         </div>;
       })}
 
-      {finishModal && <ModalShell title={`Selesaikan Tahap - ${finishModal.task.spkNumber}`} onClose={()=>setFinishModal(null)}>
+      {finishModal && <ModalShell title={`Selesaikan & Kirim ke Karantina QC - ${finishModal.task.spkNumber}`} onClose={()=>setFinishModal(null)}>
         <div className="grid md:grid-cols-2 gap-3">
           <label className="text-sm"><span className="text-xs text-slate-600">Qty Hasil Baik</span><input type="number" value={finishForm.actualQty} onChange={(e)=>setFinishForm({...finishForm,actualQty:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" /></label>
           <label className="text-sm"><span className="text-xs text-slate-600">Qty Waste / Gagal</span><input type="number" value={finishForm.wasteQty} onChange={(e)=>setFinishForm({...finishForm,wasteQty:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" /></label>
-          <label className="text-sm"><span className="text-xs text-slate-600">Kode Rak FG</span><input value={finishForm.rackCode} onChange={(e)=>setFinishForm({...finishForm,rackCode:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" placeholder="FG-RAK-01" /></label>
+          <label className="text-sm"><span className="text-xs text-slate-600">Kode Rak Karantina QC</span><input value={finishForm.rackCode} onChange={(e)=>setFinishForm({...finishForm,rackCode:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" placeholder="FG-RAK-01" /></label>
           <label className="text-sm"><span className="text-xs text-slate-600">Catatan QC</span><input value={finishForm.qcNotes} onChange={(e)=>setFinishForm({...finishForm,qcNotes:e.target.value})} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" placeholder="Lolos QC / catatan" /></label>
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={()=>setFinishModal(null)} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={async()=>{ await runAction({action:'FINISH_TO_RACK', taskId:finishModal.task.id, orderId:finishModal.order.id, machineId:finishModal.task.machineId, actualQty:Number(finishForm.actualQty), wasteQty:Number(finishForm.wasteQty||0), rackCode:finishForm.rackCode, qcNotes:finishForm.qcNotes}); setFinishModal(null); }} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan & Selesaikan</button></div>
         </div>
@@ -196,6 +367,45 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
           <div className="md:col-span-2 flex justify-end gap-2"><button onClick={()=>setReassignModal(null)} className="px-4 py-2 rounded-lg bg-slate-100 text-sm">Batal</button><button disabled={busy} onClick={async()=>{ if(reassignModal.nextStage){ await runAction({action:'ASSIGN_SPK', orderId: reassignModal.orderId, machineId: reassignForm.machineId, operatorId: reassignForm.operatorId, taskStage: reassignForm.stage}); } else { await runAction({action:'REASSIGN_SPK', taskId: reassignModal.id, machineId: reassignForm.machineId, operatorId: reassignForm.operatorId, notes: reassignForm.notes}); } setReassignModal(null); }} className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold disabled:opacity-50">Simpan</button></div>
         </div>
       </ModalShell>}
+    </div>;
+  }
+  if (menu === 'qc') {
+    const awaiting = orders.filter((o:any)=>o.productionStatus==='AWAITING_QC');
+    const qcTotal = produk.reduce((s:number,p:any)=>s+Number(p.quarantineStock||0),0);
+    return <div className="space-y-4">
+      <div className="bg-white rounded-2xl border-2 shadow-sm p-5" style={{borderColor:'#E8521266'}}>
+        <h3 className="font-bold text-[#0A3665] text-lg">Approval QC — Menunggu Keputusan</h3>
+        <p className="text-sm text-slate-500">Barang hasil cetak berada di <b>Karantina QC</b> dan belum dapat dijual. Total unit di karantina saat ini: <b className="text-[#E85212]">{fmt(qcTotal)}</b> unit.</p>
+      </div>
+      {awaiting.length===0 && <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-6 text-sm text-slate-500">Tidak ada batch yang menunggu approval QC.</div>}
+      {awaiting.map((o:any)=>{
+        const prod = produk.find((p:any)=>p.id===o.produkId);
+        const task = tasks.filter((t:any)=>t.orderId===o.id && t.completedAt).sort((a:any,b:any)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime())[0];
+        const batchQty = task?.actualQty || o.quantityOrdered;
+        const form = qcFormMap[o.id] || { passed: String(batchQty), rejected: '0', notes: '' };
+        return <div key={o.id} className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs bg-slate-100 px-2 py-1 rounded-lg font-bold">{o.wmsPoNumber}</span>
+            {o.orderType==='INTERNAL_STOCK' && <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#E85212] text-white font-bold">STOK INTERNAL</span>}
+            {badge(o.productionStatus)}
+            <span className="text-xs text-slate-500">Rak: {o.storageRackCode || 'QC-RAK-01'}</span>
+          </div>
+          <div>
+            <div className="font-bold text-[#0A3665]">{o.itemName}</div>
+            <div className="text-sm text-slate-500">{prod ? `${prod.productCode} · ` : ''}{o.clientName} · Hasil batch: <b>{fmt(batchQty)} {o.unit}</b>{task ? ` · Waste tercatat: ${fmt(task.wasteQty||0)}` : ''} · Karantina produk ini: {fmt(prod?.quarantineStock||0)} {o.unit}</div>
+            {task?.notes && <div className="text-xs text-slate-400 mt-1">Catatan operator: {task.notes}</div>}
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+            <div><label className="text-[11px] font-semibold text-slate-600">Qty Lolos QC (masuk Stok Aktif)</label><input inputMode="numeric" type="number" min="0" className="w-full mt-1 border border-slate-300 rounded-xl px-3 py-3 text-sm" value={form.passed} onChange={(e)=>setQcFormMap({...qcFormMap,[o.id]:{...form,passed:e.target.value}})} /></div>
+            <div><label className="text-[11px] font-semibold text-slate-600">Qty Reject</label><input inputMode="numeric" type="number" min="0" className="w-full mt-1 border border-slate-300 rounded-xl px-3 py-3 text-sm" value={form.rejected} onChange={(e)=>setQcFormMap({...qcFormMap,[o.id]:{...form,rejected:e.target.value}})} /></div>
+            <div className="col-span-2 md:col-span-1"><label className="text-[11px] font-semibold text-slate-600">Catatan QC</label><input className="w-full mt-1 border border-slate-300 rounded-xl px-3 py-3 text-sm" value={form.notes} onChange={(e)=>setQcFormMap({...qcFormMap,[o.id]:{...form,notes:e.target.value}})} placeholder="Catatan pemeriksaan" /></div>
+          </div>
+          <div className="grid md:grid-cols-2 gap-2">
+            <button disabled={busy} onClick={()=>runAction({action:'APPROVE_QC', orderId:o.id, qtyPassed:Number(form.passed), qtyRejected:Number(form.rejected||0), qcNotes:form.notes})} className="min-h-[52px] rounded-xl bg-[#009944] text-white font-bold text-base disabled:opacity-50">Lolos QC → Masuk Stok Aktif</button>
+            <button disabled={busy} onClick={()=>{ if(confirm('Tolak seluruh sisa batch ini dari karantina QC? Barang reject akan dibebankan sebagai selisih.')) runAction({action:'REJECT_QC', orderId:o.id, qcNotes:form.notes}); }} className="min-h-[52px] rounded-xl bg-white border-2 border-[#E4007F] text-[#E4007F] font-bold text-base disabled:opacity-50">Tolak Batch</button>
+          </div>
+        </div>;
+      })}
     </div>;
   }
   if (menu === 'shipping') {
@@ -245,6 +455,13 @@ export default function HodWorkspace({ menu, data, session, runAction, busy }: a
     const changed = selectedItems.filter((it:any)=>Number(it.physicalQty) !== Number(it.systemQty)).length;
     const progressPct = selectedItems.length ? Math.round((changed / selectedItems.length) * 100) : 0;
     return <div className="space-y-4">
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div><h3 className="font-bold text-[#0A3665]">Stok Gudang — Barang Jadi (3 Ember)</h3><p className="text-xs text-slate-500">Aktif siap jual · Karantina QC menunggu approval · Terkunci order yang sudah dikonfirmasi Staff Admin.</p></div>
+          <button onClick={()=>exportToExcel('stok-gudang.xlsx','Stok Gudang', produk.map((p:any)=>({'Kode Produk':p.productCode,'Nama Produk':p.name,'Stok Aktif':Number(p.currentStock||0),'Karantina QC':Number(p.quarantineStock||0),'Terkunci Order':Number(p.allocatedStock||0),'Avg Cost':Number(p.avgCost||0),'HPP Standar':Number(p.standardCost||0),'Stok Minimum':Number(p.minStockThreshold||0),'Satuan':p.unit})))} className="px-4 py-2.5 rounded-xl bg-[#009944] text-white text-sm font-bold">Export Stok (.xlsx)</button>
+        </div>
+        <div className="overflow-x-auto"><table className="w-full text-xs"><thead className="bg-slate-50 text-slate-600"><tr><th className="p-2 text-left">Produk</th><th className="p-2 text-right">Stok Aktif</th><th className="p-2 text-right">Karantina QC</th><th className="p-2 text-right">Terkunci Order</th><th className="p-2 text-right">Avg Cost</th><th className="p-2 text-right">Min</th></tr></thead><tbody className="divide-y">{produk.map((p:any)=>(<tr key={p.id}><td className="p-2"><div className="font-semibold text-[#0A3665]">{p.name}</div><div className="text-slate-500">{p.productCode}</div></td><td className="p-2 text-right font-bold text-[#009944]">{fmt(p.currentStock)} {p.unit}</td><td className="p-2 text-right font-bold" style={{color:Number(p.quarantineStock||0)>0?'#E85212':undefined}}>{fmt(p.quarantineStock)} {p.unit}</td><td className="p-2 text-right font-bold text-[#0068B7]">{fmt(p.allocatedStock)} {p.unit}</td><td className="p-2 text-right">Rp {fmt(p.avgCost||p.standardCost)}</td><td className="p-2 text-right">{fmt(p.minStockThreshold)}</td></tr>))}{produk.length===0 && <tr><td className="p-3 text-slate-500" colSpan={6}>Belum ada produk.</td></tr>}</tbody></table></div>
+      </div>
       <div className="grid md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
           <div className="flex items-center justify-between mb-3"><h3 className="font-bold">Kartu Stok Bahan Baku (Real-time)</h3></div>

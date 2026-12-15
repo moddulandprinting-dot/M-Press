@@ -67,7 +67,8 @@ export async function recordStockMovement(
     bahanId?: string;
     produkId?: string;
     orderId?: string;
-    movementType: 'IN_PURCHASE' | 'OUT_PRODUCTION' | 'IN_FINISHED_GOOD' | 'OUT_DELIVERY' | 'ADJUSTMENT_SO';
+    movementType: 'SALDO_AWAL' | 'IN_PURCHASE' | 'OUT_PRODUCTION' | 'IN_FINISHED_GOOD' | 'OUT_DELIVERY' | 'ADJUSTMENT_SO' | 'IN_QUARANTINE' | 'QC_APPROVED_TO_ACTIVE' | 'OUT_QUARANTINE_REJECT' | 'TO_ALLOCATED' | 'OUT_OF_ALLOCATION';
+    stockBucket?: 'ACTIVE' | 'QUARANTINE' | 'ALLOCATED';
     referenceNo: string;
     qtyIn?: number;
     qtyOut?: number;
@@ -79,6 +80,7 @@ export async function recordStockMovement(
   const qtyIn = Number(params.qtyIn || 0);
   const qtyOut = Number(params.qtyOut || 0);
   if (qtyIn < 0 || qtyOut < 0) throw new Error('Qty stok tidak boleh negatif');
+  const stockBucket = params.stockBucket || 'ACTIVE';
 
   let newBalance = 0;
 
@@ -99,15 +101,26 @@ export async function recordStockMovement(
   } else if (params.itemType === 'FINISHED_GOOD' && params.produkId) {
     const [item] = await tx.select().from(masterProduk).where(eq(masterProduk.id, params.produkId));
     if (!item) throw new Error('Produk jadi tidak ditemukan');
-    const current = Number(item.currentStock);
+    const current =
+      stockBucket === 'QUARANTINE'
+        ? Number(item.quarantineStock || 0)
+        : stockBucket === 'ALLOCATED'
+          ? Number(item.allocatedStock || 0)
+          : Number(item.currentStock || 0);
     if (!params.allowNegative && qtyOut > 0 && current < qtyOut) {
-      throw new Error(`Stok barang jadi tidak cukup untuk ${item.name}. Tersedia: ${current}, dibutuhkan: ${qtyOut}`);
+      throw new Error(`Stok barang jadi tidak cukup untuk ${item.name} [${stockBucket}]. Tersedia: ${current}, dibutuhkan: ${qtyOut}`);
     }
     newBalance = current + qtyIn - qtyOut;
-    await tx
-      .update(masterProduk)
-      .set({ currentStock: String(newBalance.toFixed(2)) })
-      .where(eq(masterProduk.id, params.produkId));
+    if (stockBucket === 'QUARANTINE') {
+      await tx.update(masterProduk).set({ quarantineStock: String(newBalance.toFixed(2)) }).where(eq(masterProduk.id, params.produkId));
+    } else if (stockBucket === 'ALLOCATED') {
+      await tx.update(masterProduk).set({ allocatedStock: String(newBalance.toFixed(2)) }).where(eq(masterProduk.id, params.produkId));
+    } else {
+      await tx
+        .update(masterProduk)
+        .set({ currentStock: String(newBalance.toFixed(2)) })
+        .where(eq(masterProduk.id, params.produkId));
+    }
   } else {
     throw new Error('Target stok tidak valid (bahanId/produkId wajib sesuai itemType)');
   }
@@ -127,6 +140,7 @@ export async function recordStockMovement(
     balanceQty: String(newBalance.toFixed(2)),
     unitCost: String(params.unitCost.toFixed(2)),
     totalValue: String(totalValue.toFixed(2)),
+    stockBucket,
     createdBy: params.createdBy,
   });
 

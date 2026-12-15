@@ -8,7 +8,7 @@ export type SessionUser = {
   id: string;
   name: string;
   email: string;
-  role: 'ADMIN' | 'HOD' | 'OPERATOR' | 'FAT';
+  role: 'ADMIN' | 'HOD' | 'OPERATOR' | 'FAT' | 'STAFF_ADMIN';
 };
 
 function getSecret() {
@@ -69,7 +69,13 @@ export function canAccess(role: SessionUser['role'], action: string) {
     SUBMIT_STOCK_OPNAME: ['OPERATOR', 'HOD'],
     HOLD_PRODUCTION: ['HOD', 'OPERATOR'],
     RESUME_PRODUCTION: ['HOD'],
-    DELIVER_ORDER: ['HOD'],
+    DELIVER_ORDER: ['HOD', 'STAFF_ADMIN'],
+    CREATE_CUSTOMER_ORDER: ['STAFF_ADMIN', 'HOD'],
+    CONFIRM_ORDER_ALLOCATION: ['STAFF_ADMIN', 'HOD'],
+    PACK_ORDER: ['STAFF_ADMIN', 'HOD'],
+    CREATE_INTERNAL_STOCK_ORDER: ['HOD'],
+    APPROVE_QC: ['HOD'],
+    REJECT_QC: ['HOD'],
     UPDATE_ORDER_PRE_SPK: ['HOD'],
     REASSIGN_SPK: ['HOD'],
     CANCEL_SPK: ['HOD'],

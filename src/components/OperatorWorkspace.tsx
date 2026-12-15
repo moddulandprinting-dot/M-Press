@@ -1,8 +1,9 @@
 ﻿'use client';
 import React, { useEffect, useMemo, useState } from 'react';
+import { exportToExcel } from '@/lib/excel-import';
 
 function fmt(n: any) { return Number(n || 0).toLocaleString('id-ID'); }
-function badge(s: string) { const m: any = { ASSIGNED: 'bg-blue-50 text-blue-700', IN_PROGRESS: 'bg-indigo-50 text-indigo-700', ON_HOLD: 'bg-rose-50 text-rose-700', READY_TO_SHIP: 'bg-emerald-50 text-emerald-700', NEW_FROM_WMS: 'bg-amber-50 text-amber-700', DELIVERED: 'bg-slate-100 text-slate-700', FINISHING_QC: 'bg-purple-50 text-purple-700' }; return <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${m[s] || 'bg-slate-100 text-slate-700'}`}>{s}</span>; }
+function badge(s: string) { const m: any = { ASSIGNED: 'bg-blue-50 text-blue-700', IN_PROGRESS: 'bg-indigo-50 text-indigo-700', ON_HOLD: 'bg-rose-50 text-rose-700', READY_TO_SHIP: 'bg-emerald-50 text-emerald-700', NEW_FROM_WMS: 'bg-amber-50 text-amber-700', DELIVERED: 'bg-slate-100 text-slate-700', FINISHING_QC: 'bg-purple-50 text-purple-700', AWAITING_QC: 'bg-orange-50 text-[#E85212]', CONFIRMED_ALLOCATED: 'bg-blue-50 text-[#0068B7]', STOCKED: 'bg-emerald-50 text-[#009944]' }; return <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${m[s] || 'bg-slate-100 text-slate-700'}`}>{s}</span>; }
 function stageBadge(stage: string) { const m: any = { PRINTING: 'bg-sky-100 text-sky-700', FINISHING: 'bg-violet-100 text-violet-700', QC: 'bg-teal-100 text-teal-700' }; return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${m[stage] || 'bg-slate-100 text-slate-700'}`}>{stage || '-'}</span>; }
 function fmtDur(ms: number) { if (!ms || ms < 0) ms = 0; const s = Math.floor(ms / 1000); const hh = String(Math.floor(s / 3600)).padStart(2, '0'); const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0'); const ss = String(s % 60).padStart(2, '0'); return `${hh}:${mm}:${ss}`; }
 function ModalShell({ title, children, onClose }: any) { return (<div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose}><div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-auto p-5" onClick={(e) => e.stopPropagation()}><div className="flex items-center justify-between mb-4"><h3 className="font-bold text-lg">{title}</h3><button onClick={onClose} className="px-2 py-1 text-slate-500">✕</button></div>{children}</div></div>); }
@@ -19,7 +20,7 @@ export default function OperatorWorkspace({ menu, data, session, runAction, busy
 
   const isAdmin = session?.role === 'ADMIN';
   const myTasks = tasks.filter((t: any) => isAdmin ? true : t.operatorId === session?.id);
-  const myActive = myTasks.filter((t: any) => { const o = orders.find((x: any) => x.id === t.orderId); return o && ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'FINISHING_QC'].includes(o.productionStatus); });
+  const myActive = myTasks.filter((t: any) => { const o = orders.find((x: any) => x.id === t.orderId); return o && ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'FINISHING_QC', 'AWAITING_QC'].includes(o.productionStatus); });
   const sortedActive = [...myActive].sort((a: any, b: any) => { const oa = orders.find((o: any) => o.id === a.orderId); const ob = orders.find((o: any) => o.id === b.orderId); return new Date(oa?.deadline || oa?.createdAt || 0).getTime() - new Date(ob?.deadline || ob?.createdAt || 0).getTime(); });
 
   const [now, setNow] = useState(Date.now());
@@ -104,7 +105,7 @@ export default function OperatorWorkspace({ menu, data, session, runAction, busy
             <div><b>Catatan HOD:</b> {specs.notes || '-'} {specs.designVerified ? <span className="ml-1 text-emerald-700 font-semibold">✓ Desain OK</span> : <span className="ml-1 text-amber-700 font-semibold">! Belum verifikasi</span>}</div>
           </div>
 
-          {o.productionStatus === 'ASSIGNED' && <button disabled={busy} onClick={() => runAction({ action: 'START_PRODUCTION', taskId: t.id, orderId: o.id, machineId: t.machineId })} className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-sm disabled:opacity-50">MULAI KERJAKAN (POTONG BAHAN & BUKA WIP)</button>}
+          {o.productionStatus === 'ASSIGNED' && <button disabled={busy} onClick={() => runAction({ action: 'START_PRODUCTION', taskId: t.id, orderId: o.id, machineId: t.machineId })} className="w-full min-h-[52px] py-3 bg-[#0068B7] hover:bg-[#005291] text-white font-bold rounded-xl text-base disabled:opacity-50">MULAI CETAK (POTONG BAHAN & BUKA WIP)</button>}
 
           {o.productionStatus === 'IN_PROGRESS' && <div className="space-y-3">
             <button disabled={busy} onClick={() => { setHoldModal({ task: t, order: o }); setHoldForm({ category: 'Mesin Error', notes: '' }); }} className="w-full py-3 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded-xl text-sm disabled:opacity-50">LAPOR KENDALA / HOLD</button>
@@ -122,19 +123,20 @@ export default function OperatorWorkspace({ menu, data, session, runAction, busy
             </div>}
 
             <div className="grid grid-cols-1 gap-2">
-              <button disabled={busy} onClick={() => runAction({ action: 'FINISH_STAGE_CONTINUE', taskId: t.id, orderId: o.id, actualQty: Number(actualQtyMap[t.id] ?? o.quantityOrdered), wasteQty: Number(wasteQtyMap[t.id] ?? 0), notes: notesMap[t.id] || 'Selesai tahap, lanjut berikutnya', actualMaterials: bomLines.length ? bomLines.map((l: any) => ({ bahanId: l.bahanId, actualUsedQty: Number((materialMap[t.id] || matVals)[l.bahanId] ?? l.planned) })) : [] })} className="w-full py-3 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-sm disabled:opacity-50">SELESAI TAHAP & LANJUT TAHAP BERIKUTNYA (FINISHING_QC)</button>
-              <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 space-y-2">
-                <label className="text-[11px] font-semibold text-slate-600">Kode Rak (untuk selesai final)</label>
-                <select className="w-full border border-emerald-300 rounded-lg px-3 py-2.5 text-sm bg-white" value={rackMap[t.id] ?? 'FG-RAK-01'} onChange={(e) => setRackMap({ ...rackMap, [t.id]: e.target.value })}>
-                  {['FG-RAK-01','FG-RAK-02','FG-RAK-03','FG-RAK-04','FG-RAK-05'].map((r)=>(<option key={r} value={r}>{r}</option>))}
+              <button disabled={busy} onClick={() => runAction({ action: 'FINISH_STAGE_CONTINUE', taskId: t.id, orderId: o.id, actualQty: Number(actualQtyMap[t.id] ?? o.quantityOrdered), wasteQty: Number(wasteQtyMap[t.id] ?? 0), notes: notesMap[t.id] || 'Selesai tahap, lanjut berikutnya', actualMaterials: bomLines.length ? bomLines.map((l: any) => ({ bahanId: l.bahanId, actualUsedQty: Number((materialMap[t.id] || matVals)[l.bahanId] ?? l.planned) })) : [] })} className="w-full min-h-[52px] py-3 bg-purple-600 hover:bg-purple-500 text-white font-bold rounded-xl text-base disabled:opacity-50">SELESAI TAHAP & LANJUT TAHAP BERIKUTNYA (FINISHING_QC)</button>
+              <div className="bg-orange-50 border border-orange-200 rounded-xl p-3 space-y-2">
+                <label className="text-[11px] font-semibold text-slate-600">Kode Rak Karantina QC (untuk selesai final)</label>
+                <select className="w-full border border-emerald-300 rounded-lg px-3 py-2.5 text-sm bg-white" value={rackMap[t.id] ?? 'QC-RAK-01'} onChange={(e) => setRackMap({ ...rackMap, [t.id]: e.target.value })}>
+                  {['QC-RAK-01','QC-RAK-02','QC-RAK-03'].map((r)=>(<option key={r} value={r}>{r}</option>))}
                 </select>
-                <button disabled={busy} onClick={() => runAction({ action: 'FINISH_TO_RACK', taskId: t.id, orderId: o.id, machineId: t.machineId, actualQty: Number(actualQtyMap[t.id] ?? o.quantityOrdered), wasteQty: Number(wasteQtyMap[t.id] ?? 0), rackCode: rackMap[t.id] ?? 'FG-RAK-01', notes: notesMap[t.id] || '', actualMaterials: bomLines.length ? bomLines.map((l: any) => ({ bahanId: l.bahanId, actualUsedQty: Number((materialMap[t.id] || matVals)[l.bahanId] ?? l.planned) })) : [] })} className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm disabled:opacity-50">SELESAI FINAL & SIMPAN KE RAK (READY_TO_SHIP)</button>
+                <button disabled={busy} onClick={() => runAction({ action: 'FINISH_TO_RACK', taskId: t.id, orderId: o.id, machineId: t.machineId, actualQty: Number(actualQtyMap[t.id] ?? o.quantityOrdered), wasteQty: Number(wasteQtyMap[t.id] ?? 0), rackCode: rackMap[t.id] ?? 'QC-RAK-01', notes: notesMap[t.id] || '', actualMaterials: bomLines.length ? bomLines.map((l: any) => ({ bahanId: l.bahanId, actualUsedQty: Number((materialMap[t.id] || matVals)[l.bahanId] ?? l.planned) })) : [] })} className="w-full min-h-[52px] py-3 bg-[#E85212] hover:opacity-90 text-white font-bold rounded-xl text-base disabled:opacity-50">SELESAI CETAK — KIRIM KE KARANTINA QC</button>
               </div>
             </div>
           </div>}
 
           {o.productionStatus === 'ON_HOLD' && <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-sm text-rose-700">Job sedang ON_HOLD. Menunggu HOD melanjutkan (Resume). {t.issueCategory ? `Alasan: ${t.issueCategory}` : ''} {t.notes ? `• ${t.notes}` : ''}</div>}
           {o.productionStatus === 'FINISHING_QC' && <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 text-sm text-purple-700">Tahap ini selesai dan menunggu HOD menerbitkan SPK tahap berikutnya / QC final.</div>}
+          {o.productionStatus === 'AWAITING_QC' && <div className="bg-orange-50 border border-orange-200 rounded-xl p-3 text-sm text-[#E85212] font-semibold">Hasil cetak sudah masuk Karantina QC ({o.storageRackCode || 'QC-RAK-01'}). Menunggu Approval QC HOD sebelum menjadi Stok Aktif.</div>}
         </div>;
       })}
 
@@ -189,8 +191,12 @@ export default function OperatorWorkspace({ menu, data, session, runAction, busy
   if (menu === 'history') {
     const myMachineIds = new Set(myTasks.filter((t:any)=>{ const o=orders.find((x:any)=>x.id===t.orderId); return o && ['ASSIGNED','IN_PROGRESS','ON_HOLD'].includes(o.productionStatus); }).map((t:any)=>t.machineId).filter(Boolean));
     const myMachines = machines.filter((m:any)=>myMachineIds.has(m.id));
-    const done = myTasks.filter((t:any)=>{ const o=orders.find((x:any)=>x.id===t.orderId); return o && ['READY_TO_SHIP','DELIVERED','FINISHING_QC'].includes(o.productionStatus) && t.completedAt; }).sort((a:any,b:any)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime());
+    const done = myTasks.filter((t:any)=>{ const o=orders.find((x:any)=>x.id===t.orderId); return o && ['READY_TO_SHIP','DELIVERED','FINISHING_QC','AWAITING_QC','STOCKED'].includes(o.productionStatus) && t.completedAt; }).sort((a:any,b:any)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime());
     return <div className="space-y-4">
+      <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-4 flex flex-wrap items-center justify-between gap-2">
+        <div><h3 className="font-bold text-[#0A3665]">Log Kerja Saya</h3><p className="text-sm text-slate-500">Unduh riwayat tugas selesai dalam format Excel.</p></div>
+        <button onClick={()=>exportToExcel('log-kerja.xlsx','Log Kerja', done.map((t:any)=>{ const o=orders.find((x:any)=>x.id===t.orderId); return {'No SPK':t.spkNumber,'Tahap':t.taskStage,'Item':o?.itemName||'-','No PO/SPK Stok':o?.wmsPoNumber||'-','Hasil Baik':t.actualQty||0,'Waste':t.wasteQty||0,'Rak':o?.storageRackCode||'-','Status':o?.productionStatus||'-','Selesai':t.completedAt?new Date(t.completedAt).toLocaleString('id-ID'):'-','Catatan':t.notes||''}; }))} className="px-4 py-3 min-h-[48px] rounded-xl bg-[#009944] text-white text-sm font-bold">Export Log Kerja (.xlsx)</button>
+      </div>
       <div className="bg-white rounded-xl border border-slate-200 p-4">
         <h3 className="font-bold mb-3">Mesin yang Sedang Saya Operasikan</h3>
         {myMachines.length===0 ? <p className="text-sm text-slate-500">Tidak ada mesin aktif milik tugas Anda saat ini.</p> : <div className="grid gap-3">{myMachines.map((m:any)=>{ const t = myActive.find((x:any)=>x.machineId===m.id); const o = t ? orders.find((x:any)=>x.id===t.orderId) : null; return <div key={m.id} className="border border-emerald-200 bg-emerald-50/40 rounded-lg p-3"><div className="flex items-center justify-between gap-2"><div><div className="font-semibold">{m.name}</div><div className="text-xs text-slate-500">{m.machineCode} • {t?.spkNumber || '-'} {o?`• ${o.itemName}`:''}</div></div><span className={`px-2 py-1 rounded-full text-xs font-bold ${m.status==='RUNNING'?'bg-emerald-100 text-emerald-700':m.status==='MAINTENANCE'?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-700'}`}>{m.status}</span></div><div className="flex gap-2 mt-2"><button disabled={busy} onClick={()=>runAction({action:'UPDATE_MACHINE_STATUS', machineId:m.id, status:'IDLE'})} className="flex-1 py-2 rounded-lg bg-slate-100 text-xs font-semibold">Set IDLE</button><button disabled={busy} onClick={()=>runAction({action:'UPDATE_MACHINE_STATUS', machineId:m.id, status:'MAINTENANCE'})} className="flex-1 py-2 rounded-lg bg-amber-100 text-amber-800 text-xs font-semibold">Maintenance</button></div></div>; })}</div>}

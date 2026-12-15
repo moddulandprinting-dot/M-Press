@@ -113,7 +113,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { action } = body;
     if (!action || typeof action !== 'string') return badRequest('Action wajib diisi');
-    if (!canAccess(session.role, action)) return badRequest('Akses ditolak untuk role ini', 403);
+    const isImportEarlyAllowed = action === 'ADMIN_IMPORT_DATA' && ['ADMIN', 'HOD', 'STAFF_ADMIN'].includes(session.role);
+    if (!canAccess(session.role, action) && !isImportEarlyAllowed) return badRequest('Akses ditolak untuk role ini', 403);
 
     if (action === 'SIMULATE_WMS_PO') {
       const result = await db.transaction(async (tx) => {
@@ -135,6 +136,82 @@ export async function POST(req: NextRequest) {
           billingStatus: 'UNBILLED',
         }).returning();
         await tx.insert(webhookLogs).values({ direction: 'INBOUND', wmsPoNumber: poNum, eventType: 'PO_APPROVED', payload: { source: 'Google Sheets WMS (Simulasi)', wms_po_number: poNum, qty: order.quantityOrdered }, status: 'SUCCESS', httpCode: 200 });
+        return order;
+      });
+      return NextResponse.json({ success: true, order: result });
+    }
+
+    if (action === 'CREATE_INTERNAL_STOCK_ORDER') {
+      const { produkId, quantityOrdered, deadline, notes } = body;
+      if (!produkId) return badRequest('produkId wajib diisi');
+      const qty = Number(quantityOrdered);
+      if (!Number.isFinite(qty) || !Number.isInteger(qty) || qty <= 0) return badRequest('quantityOrdered harus bilangan bulat > 0');
+      const result = await db.transaction(async (tx) => {
+        const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, produkId));
+        if (!prod) throw new Error('Produk tidak ditemukan');
+        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        let poNum = '';
+        let exists = true;
+        for (let attempt = 0; attempt < 20 && exists; attempt++) {
+          poNum = `SPK-STOK-${dateStr}-${Math.floor(1000 + Math.random() * 9000)}`;
+          const [dup] = await tx.select({ id: wmsOrders.id }).from(wmsOrders).where(eq(wmsOrders.wmsPoNumber, poNum));
+          exists = !!dup;
+        }
+        if (exists) throw new Error('Gagal membuat nomor SPK stok yang unik');
+        const [order] = await tx.insert(wmsOrders).values({
+          wmsPoNumber: poNum,
+          clientName: 'STOK INTERNAL MODDULAND',
+          produkId: prod.id,
+          itemName: prod.name,
+          quantityOrdered: qty,
+          unit: prod.unit,
+          unitPrice: '0',
+          specifications: { source: 'INTERNAL_STOCK', notes: notes || '' },
+          deadline: deadline ? new Date(deadline) : null,
+          productionStatus: 'NEW_FROM_WMS',
+          billingStatus: 'UNBILLED',
+          orderType: 'INTERNAL_STOCK',
+        }).returning();
+        return order;
+      });
+      return NextResponse.json({ success: true, order: result });
+    }
+
+    if (action === 'CREATE_CUSTOMER_ORDER') {
+      const { clientName, customerId, produkId, quantityOrdered, unitPrice, deadline, notes, wmsPoNumber, itemName, unit, specifications } = body;
+      if (!produkId) return badRequest('produkId wajib diisi untuk pesanan manual');
+      if (!clientName && !customerId) return badRequest('clientName atau customerId wajib diisi');
+      const qty = Number(quantityOrdered);
+      if (!Number.isFinite(qty) || !Number.isInteger(qty) || qty <= 0) return badRequest('quantityOrdered harus bilangan bulat > 0');
+      if (unitPrice != null && (!Number.isFinite(Number(unitPrice)) || Number(unitPrice) < 0)) return badRequest('unitPrice tidak valid');
+      const result = await db.transaction(async (tx) => {
+        const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, produkId));
+        if (!prod) throw new Error('Produk tidak ditemukan');
+        let resolvedClientName = clientName ? String(clientName) : '';
+        if (customerId) {
+          const [cust] = await tx.select().from(masterCustomer).where(eq(masterCustomer.id, customerId));
+          if (!cust) throw new Error('Customer tidak ditemukan');
+          if (!resolvedClientName) resolvedClientName = cust.name;
+        }
+        const poNum = wmsPoNumber ? String(wmsPoNumber) : `PO-MANUAL-${Date.now().toString().slice(-8)}`;
+        const [dup] = await tx.select({ id: wmsOrders.id }).from(wmsOrders).where(eq(wmsOrders.wmsPoNumber, poNum));
+        if (dup) throw new Error('Nomor PO ' + poNum + ' sudah digunakan');
+        const specs = specifications && typeof specifications === 'object' && !Array.isArray(specifications) ? specifications : {};
+        const [order] = await tx.insert(wmsOrders).values({
+          wmsPoNumber: poNum,
+          customerId: customerId || null,
+          clientName: resolvedClientName,
+          produkId: prod.id,
+          itemName: itemName || prod.name,
+          quantityOrdered: qty,
+          unit: unit || prod.unit,
+          unitPrice: String(Number(unitPrice ?? prod.baseSellingPrice ?? 0)),
+          specifications: { ...specs, source: 'MANUAL', notes: notes || '' },
+          deadline: deadline ? new Date(deadline) : null,
+          productionStatus: 'NEW_FROM_WMS',
+          billingStatus: 'UNBILLED',
+          orderType: 'CUSTOMER_ORDER',
+        }).returning();
         return order;
       });
       return NextResponse.json({ success: true, order: result });
@@ -162,7 +239,7 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
-        if (!['NEW_FROM_WMS','ASSIGNED','ON_HOLD','IN_PROGRESS','READY_TO_SHIP'].includes(order.productionStatus)) {
+        if (!['NEW_FROM_WMS','ASSIGNED','ON_HOLD','IN_PROGRESS','READY_TO_SHIP','FINISHING_QC'].includes(order.productionStatus)) {
           throw new Error('Order tidak bisa dibuatkan SPK pada status saat ini: ' + order.productionStatus);
         }
         const orderTasks = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
@@ -175,8 +252,8 @@ export async function POST(req: NextRequest) {
         if (!operator || operator.role !== 'OPERATOR' || !operator.isActive) throw new Error('Operator tidak valid/aktif');
         const spkNumber = 'SPK-' + Date.now().toString().slice(-8);
         await tx.insert(productionTasks).values({ spkNumber, orderId, taskStage: stage, assignedBy: session.id, operatorId, machineId });
-        if (['NEW_FROM_WMS'].includes(order.productionStatus)) {
-          await tx.update(wmsOrders).set({ productionStatus: 'ASSIGNED' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, 'NEW_FROM_WMS')));
+        if (['NEW_FROM_WMS', 'FINISHING_QC'].includes(order.productionStatus)) {
+          await tx.update(wmsOrders).set({ productionStatus: 'ASSIGNED' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, order.productionStatus)));
         }
         return { spkNumber };
       });
@@ -438,21 +515,176 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        await tx.update(productionTasks).set({ completedAt: new Date(), actualQty: actual, wasteQty: waste, notes: notes || ('Disimpan di rak ' + (rackCode || 'FG-RAK-01')), materialsConsumed: actualMaterials || [] }).where(eq(productionTasks.id, taskId));
+        await tx.update(productionTasks).set({ completedAt: new Date(), actualQty: actual, wasteQty: waste, notes: notes || ('Disimpan di rak karantina ' + (rackCode || 'QC-RAK-01')), materialsConsumed: actualMaterials || [] }).where(eq(productionTasks.id, taskId));
         const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
         const totalWip = wip ? Number(wip.totalWipCost) : actual * 5000;
-        const unitCogs = totalWip / actual;
-        if (wip) await tx.update(wipValuations).set({ unitCogs: String(unitCogs.toFixed(2)), status: 'TRANSFERRED_TO_FG', closedAt: new Date() }).where(eq(wipValuations.id, wip.id));
+        const unitCogs = actual > 0 ? totalWip / actual : 0;
+        const quarantineRack = rackCode || 'QC-RAK-01';
+        // Nilai tetap di WIP (1142) sampai lolos QC: simpan estimasi unitCogs saja, jangan tutup WIP / jangan jurnal 1143 di sini.
+        if (wip) await tx.update(wipValuations).set({ unitCogs: String(unitCogs.toFixed(2)) }).where(eq(wipValuations.id, wip.id));
         if (order.produkId) {
-          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: order.produkId, orderId: order.id, movementType: 'IN_FINISHED_GOOD', referenceNo: order.wmsPoNumber, qtyIn: actual, unitCost: unitCogs, createdBy: session.id });
+          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: order.produkId, orderId: order.id, movementType: 'IN_QUARANTINE', stockBucket: 'QUARANTINE', referenceNo: order.wmsPoNumber, qtyIn: actual, unitCost: unitCogs, createdBy: session.id });
         }
-        await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule: 'PRODUCTION', createdBy: session.id, lines: [
-          { accountCode: '1143', description: `Barang Jadi Siap Kirim (${rackCode || 'FG-RAK-01'}) - ${order.wmsPoNumber}`, debit: totalWip },
-          { accountCode: '1142', description: `Penyelesaian WIP ${order.wmsPoNumber}`, credit: totalWip },
-        ]});
-        await tx.update(wmsOrders).set({ storageRackCode: rackCode || 'FG-RAK-01', productionStatus: 'READY_TO_SHIP', billingStatus: 'READY_TO_BILL' }).where(eq(wmsOrders.id, orderId));
-        await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_READY_TO_SHIP', payload: { wms_po_number: order.wmsPoNumber, production_status: 'READY_TO_SHIP', actual_qty: actual, storage_rack_code: rackCode || 'FG-RAK-01' }, status: 'SUCCESS', httpCode: 200 });
-        return { totalWip, unitCogs };
+        await tx.update(wmsOrders).set({ storageRackCode: quarantineRack, productionStatus: 'AWAITING_QC' }).where(eq(wmsOrders.id, orderId));
+        await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_AWAITING_QC', payload: { wms_po_number: order.wmsPoNumber, production_status: 'AWAITING_QC', actual_qty: actual, storage_rack_code: quarantineRack }, status: 'SUCCESS', httpCode: 200 });
+        return { totalWip, unitCogs, quarantineQty: actual };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'APPROVE_QC') {
+      const { orderId, qtyPassed, qtyRejected } = body;
+      const qcNotes = body.qcNotes ?? body.notes ?? '';
+      if (!orderId) return badRequest('orderId wajib diisi');
+      const passed = Number(qtyPassed);
+      const rejected = Number(qtyRejected || 0);
+      if (!Number.isFinite(passed) || passed < 0) return badRequest('qtyPassed tidak valid');
+      if (!Number.isFinite(rejected) || rejected < 0) return badRequest('qtyRejected tidak valid');
+      if (passed <= 0) return badRequest('qtyPassed harus > 0. Gunakan REJECT_QC untuk menolak seluruh batch.');
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (order.productionStatus !== 'AWAITING_QC') throw new Error('Order tidak sedang menunggu approval QC. Status: ' + order.productionStatus);
+        if (!order.produkId) throw new Error('Order belum terpetakan ke produk, approval QC tidak dapat dilakukan');
+        const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, order.produkId));
+        if (!prod) throw new Error('Produk tidak ditemukan');
+        const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
+        const orderTasks = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
+        const completedTask = orderTasks.filter((t:any) => t.completedAt && Number(t.actualQty || 0) > 0).sort((a:any,b:any) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())[0];
+        const batchActual = completedTask ? Number(completedTask.actualQty) : Number(order.quantityOrdered);
+        const ledgerRows = await tx.select().from(inventoryLedger).where(eq(inventoryLedger.orderId, orderId));
+        const alreadyDisposed = ledgerRows.filter((l:any) => ['QC_APPROVED_TO_ACTIVE', 'OUT_QUARANTINE_REJECT'].includes(l.movementType)).reduce((sum:number,l:any) => sum + Number(l.qtyOut || 0), 0);
+        const remainingBatch = Math.max(0, batchActual - alreadyDisposed);
+        const quarantine = Number(prod.quarantineStock || 0);
+        const totalDisposition = passed + rejected;
+        if (totalDisposition > quarantine + 0.000001) throw new Error(`Qty QC (${totalDisposition}) melebihi stok karantina (${quarantine})`);
+        if (totalDisposition > remainingBatch + 0.000001) throw new Error(`Qty QC (${totalDisposition}) melebihi sisa hasil batch (${remainingBatch})`);
+        const totalWip = wip ? Number(wip.totalWipCost || 0) : 0;
+        let unitCogsBatch = wip && Number(wip.unitCogs || 0) > 0 ? Number(wip.unitCogs) : (batchActual > 0 && totalWip > 0 ? totalWip / batchActual : 0);
+        if (!unitCogsBatch || unitCogsBatch <= 0) unitCogsBatch = Number(prod.standardCost || 0);
+        const oldActive = Number(prod.currentStock || 0);
+        const oldAvg = Number(prod.avgCost || 0);
+        const newAvgCost = passed > 0 ? ((oldActive * oldAvg) + (passed * unitCogsBatch)) / (oldActive + passed) : oldAvg;
+        const passedValue = passed * unitCogsBatch;
+        const rejectedValue = rejected * unitCogsBatch;
+        if (passed > 0) {
+          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'QC_APPROVED_TO_ACTIVE', stockBucket: 'QUARANTINE', referenceNo: order.wmsPoNumber, qtyOut: passed, unitCost: unitCogsBatch, createdBy: session.id });
+          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'IN_FINISHED_GOOD', stockBucket: 'ACTIVE', referenceNo: order.wmsPoNumber, qtyIn: passed, unitCost: unitCogsBatch, createdBy: session.id });
+        }
+        if (rejected > 0) {
+          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'OUT_QUARANTINE_REJECT', stockBucket: 'QUARANTINE', referenceNo: order.wmsPoNumber, qtyOut: rejected, unitCost: unitCogsBatch, createdBy: session.id });
+        }
+        if (passed > 0) {
+          await tx.update(masterProduk).set({ avgCost: String(newAvgCost.toFixed(2)) }).where(eq(masterProduk.id, prod.id));
+        }
+        if (passedValue > 0) {
+          await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule: 'PRODUCTION', createdBy: session.id, lines: [
+            { accountCode: '1143', description: `Barang Jadi Lolos QC (${order.storageRackCode || 'FG-RAK-01'}) - ${order.wmsPoNumber}`, debit: passedValue },
+            { accountCode: '1142', description: `Penyelesaian WIP QC ${order.wmsPoNumber}`, credit: passedValue },
+          ]});
+        }
+        if (rejectedValue > 0) {
+          await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule: 'PRODUCTION', createdBy: session.id, lines: [
+            { accountCode: '5205', description: `Beban Reject QC ${order.wmsPoNumber}`, debit: rejectedValue },
+            { accountCode: '1142', description: `Pengeluaran Reject QC dari WIP ${order.wmsPoNumber}`, credit: rejectedValue },
+          ]});
+        }
+        const disposedAfter = alreadyDisposed + totalDisposition;
+        const isFull = disposedAfter >= batchActual - 0.000001;
+        const prevSpecs = (order.specifications as any) || {};
+        const qcApproval = { qtyPassed: passed, qtyRejected: rejected, qcNotes: qcNotes || '', approvedBy: session.id, approvedAt: new Date().toISOString(), partial: !isFull };
+        const nextProductionStatus = !isFull ? 'AWAITING_QC' : (order.orderType === 'INTERNAL_STOCK' ? 'STOCKED' : 'READY_TO_SHIP');
+        if (wip) {
+          if (isFull) await tx.update(wipValuations).set({ unitCogs: String(unitCogsBatch.toFixed(2)), status: 'TRANSFERRED_TO_FG', closedAt: new Date() }).where(eq(wipValuations.id, wip.id));
+          else await tx.update(wipValuations).set({ unitCogs: String(unitCogsBatch.toFixed(2)) }).where(eq(wipValuations.id, wip.id));
+        }
+        if (isFull && order.orderType !== 'INTERNAL_STOCK') {
+          await tx.update(wmsOrders).set({ productionStatus: 'READY_TO_SHIP', billingStatus: 'READY_TO_BILL', specifications: { ...prevSpecs, qcApproval } }).where(eq(wmsOrders.id, orderId));
+          await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_READY_TO_SHIP', payload: { wms_po_number: order.wmsPoNumber, production_status: 'READY_TO_SHIP', actual_qty: passed, storage_rack_code: order.storageRackCode || null }, status: 'SUCCESS', httpCode: 200 });
+        } else if (isFull) {
+          await tx.update(wmsOrders).set({ productionStatus: 'STOCKED', specifications: { ...prevSpecs, qcApproval } }).where(eq(wmsOrders.id, orderId));
+          await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'STOCK_READY', payload: { wms_po_number: order.wmsPoNumber, production_status: 'STOCKED', order_type: 'INTERNAL_STOCK', actual_qty: passed, storage_rack_code: order.storageRackCode || null }, status: 'SUCCESS', httpCode: 200 });
+        } else {
+          await tx.update(wmsOrders).set({ specifications: { ...prevSpecs, qcApproval } }).where(eq(wmsOrders.id, orderId));
+        }
+        return { ok: true, orderId, qtyPassed: passed, qtyRejected: rejected, unitCogsBatch, passedValue, rejectedValue, newAvgCost, partial: !isFull, productionStatus: nextProductionStatus };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'REJECT_QC') {
+      const { orderId } = body;
+      const qcNotes = body.qcNotes ?? body.notes ?? body.reason ?? '';
+      if (!orderId) return badRequest('orderId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (order.productionStatus !== 'AWAITING_QC') throw new Error('Order tidak sedang menunggu approval QC. Status: ' + order.productionStatus);
+        if (!order.produkId) throw new Error('Order belum terpetakan ke produk, reject QC tidak dapat dilakukan');
+        const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, order.produkId));
+        if (!prod) throw new Error('Produk tidak ditemukan');
+        const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
+        const orderTasks = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
+        const completedTask = orderTasks.filter((t:any) => t.completedAt && Number(t.actualQty || 0) > 0).sort((a:any,b:any) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())[0];
+        const batchActual = completedTask ? Number(completedTask.actualQty) : Number(order.quantityOrdered);
+        const ledgerRows = await tx.select().from(inventoryLedger).where(eq(inventoryLedger.orderId, orderId));
+        const alreadyDisposed = ledgerRows.filter((l:any) => ['QC_APPROVED_TO_ACTIVE', 'OUT_QUARANTINE_REJECT'].includes(l.movementType)).reduce((sum:number,l:any) => sum + Number(l.qtyOut || 0), 0);
+        const remainingBatch = Math.max(0, batchActual - alreadyDisposed);
+        if (remainingBatch <= 0) throw new Error('Batch tidak memiliki sisa di karantina untuk direject');
+        const quarantine = Number(prod.quarantineStock || 0);
+        if (remainingBatch > quarantine + 0.000001) throw new Error(`Sisa batch (${remainingBatch}) melebihi stok karantina (${quarantine})`);
+        const totalWip = wip ? Number(wip.totalWipCost || 0) : 0;
+        let unitCogsBatch = wip && Number(wip.unitCogs || 0) > 0 ? Number(wip.unitCogs) : (batchActual > 0 && totalWip > 0 ? totalWip / batchActual : 0);
+        if (!unitCogsBatch || unitCogsBatch <= 0) unitCogsBatch = Number(prod.standardCost || 0);
+        const rejectedValue = remainingBatch * unitCogsBatch;
+        await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'OUT_QUARANTINE_REJECT', stockBucket: 'QUARANTINE', referenceNo: order.wmsPoNumber, qtyOut: remainingBatch, unitCost: unitCogsBatch, createdBy: session.id });
+        if (rejectedValue > 0) {
+          await postAutoJournal(tx, { referenceNo: order.wmsPoNumber, sourceModule: 'PRODUCTION', createdBy: session.id, lines: [
+            { accountCode: '5205', description: `Beban Reject QC Seluruh Batch ${order.wmsPoNumber}`, debit: rejectedValue },
+            { accountCode: '1142', description: `Pengeluaran Reject QC dari WIP ${order.wmsPoNumber}`, credit: rejectedValue },
+          ]});
+        }
+        if (wip) await tx.update(wipValuations).set({ unitCogs: String(unitCogsBatch.toFixed(2)), status: 'TRANSFERRED_TO_FG', closedAt: new Date() }).where(eq(wipValuations.id, wip.id));
+        const prevSpecs = (order.specifications as any) || {};
+        const nextProductionStatus = order.orderType === 'INTERNAL_STOCK' ? 'STOCKED' : 'NEW_FROM_WMS';
+        await tx.update(wmsOrders).set({ productionStatus: nextProductionStatus, specifications: { ...prevSpecs, qcRejection: { qtyRejected: remainingBatch, qcNotes: qcNotes || '', rejectedBy: session.id, rejectedAt: new Date().toISOString() } } }).where(eq(wmsOrders.id, orderId));
+        return { ok: true, orderId, qtyRejected: remainingBatch, rejectedValue, unitCogsBatch, productionStatus: nextProductionStatus };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'CONFIRM_ORDER_ALLOCATION') {
+      const { orderId } = body;
+      if (!orderId) return badRequest('orderId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (order.orderType !== 'CUSTOMER_ORDER') throw new Error('Konfirmasi alokasi hanya untuk pesanan pelanggan (CUSTOMER_ORDER)');
+        if (order.productionStatus !== 'NEW_FROM_WMS') throw new Error('Order hanya dapat dikonfirmasi dari status NEW_FROM_WMS. Status saat ini: ' + order.productionStatus);
+        if (!order.produkId) throw new Error('Order belum terpetakan ke produk, alokasi stok tidak dapat dilakukan');
+        const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, order.produkId));
+        if (!prod) throw new Error('Produk tidak ditemukan');
+        const available = Number(prod.currentStock || 0);
+        const qty = Number(order.quantityOrdered);
+        if (available < qty) throw new Error(`Stok aktif siap jual tidak mencukupi (tersedia ${available}, butuh ${qty})`);
+        const snapshotUnitCost = Number(prod.avgCost || 0) > 0 ? Number(prod.avgCost) : Number(prod.standardCost || 0);
+        await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'TO_ALLOCATED', stockBucket: 'ACTIVE', referenceNo: order.wmsPoNumber, qtyOut: qty, unitCost: snapshotUnitCost, createdBy: session.id });
+        await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: prod.id, orderId: order.id, movementType: 'TO_ALLOCATED', stockBucket: 'ALLOCATED', referenceNo: order.wmsPoNumber, qtyIn: qty, unitCost: snapshotUnitCost, createdBy: session.id });
+        await tx.update(wmsOrders).set({ allocatedQty: qty, allocatedUnitCost: String(snapshotUnitCost.toFixed(2)), allocatedAt: new Date(), allocatedBy: session.id, productionStatus: 'CONFIRMED_ALLOCATED' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, 'NEW_FROM_WMS')));
+        return { ok: true, orderId, allocatedQty: qty, allocatedUnitCost: snapshotUnitCost, productionStatus: 'CONFIRMED_ALLOCATED' };
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === 'PACK_ORDER') {
+      const { orderId } = body;
+      if (!orderId) return badRequest('orderId wajib diisi');
+      const result = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
+        if (!order) throw new Error('Order tidak ditemukan');
+        if (order.productionStatus !== 'CONFIRMED_ALLOCATED') throw new Error('Order tidak dalam status CONFIRMED_ALLOCATED. Status saat ini: ' + order.productionStatus);
+        await tx.update(wmsOrders).set({ productionStatus: 'READY_TO_SHIP' }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.productionStatus, 'CONFIRMED_ALLOCATED')));
+        return { ok: true, orderId, productionStatus: 'READY_TO_SHIP' };
       });
       return NextResponse.json({ success: true, ...result });
     }
@@ -463,8 +695,12 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
-        if (order.productionStatus !== 'READY_TO_SHIP') throw new Error('Order belum siap kirim. Status: ' + order.productionStatus);
+        if (!['READY_TO_SHIP', 'CONFIRMED_ALLOCATED'].includes(order.productionStatus)) throw new Error('Order belum siap kirim. Status: ' + order.productionStatus);
         const sj = sjNumber || ('SJ-MDL-' + Date.now().toString().slice(-8));
+        const isMtsAllocated = Number(order.allocatedQty || 0) > 0;
+        if (isMtsAllocated && order.produkId) {
+          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: order.produkId, orderId: order.id, movementType: 'OUT_OF_ALLOCATION', stockBucket: 'ALLOCATED', referenceNo: sj, qtyOut: Number(order.allocatedQty), unitCost: Number(order.allocatedUnitCost || 0), createdBy: session.id });
+        }
         const prevSpecs = (order.specifications as any) || {};
         const deliveryInfo = {
           sjNumber: sj,
@@ -474,7 +710,7 @@ export async function POST(req: NextRequest) {
           deliveredAt: new Date().toISOString(),
           storageRackCode: order.storageRackCode || null,
         };
-        await tx.update(wmsOrders).set({ productionStatus: 'DELIVERED', billingStatus: order.billingStatus === 'UNBILLED' ? 'READY_TO_BILL' : order.billingStatus, specifications: { ...prevSpecs, deliveryInfo } }).where(eq(wmsOrders.id, orderId));
+        await tx.update(wmsOrders).set({ productionStatus: 'DELIVERED', billingStatus: isMtsAllocated ? 'READY_TO_BILL' : (order.billingStatus === 'UNBILLED' ? 'READY_TO_BILL' : order.billingStatus), specifications: { ...prevSpecs, deliveryInfo } }).where(eq(wmsOrders.id, orderId));
         await tx.insert(webhookLogs).values({ direction: 'OUTBOUND', wmsPoNumber: order.wmsPoNumber, eventType: 'ORDER_DELIVERED', payload: { wms_po_number: order.wmsPoNumber, production_status: 'DELIVERED', storage_rack_code: order.storageRackCode, sj_number: sj, recipient_name: deliveryInfo.recipientName, delivered_at: deliveryInfo.deliveredAt }, status: 'SUCCESS', httpCode: 200 });
         return { ok: true, sjNumber: sj, deliveryInfo };
       });
@@ -487,6 +723,7 @@ export async function POST(req: NextRequest) {
       const result = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(wmsOrders).where(eq(wmsOrders.id, orderId));
         if (!order) throw new Error('Order tidak ditemukan');
+        if (order.orderType === 'INTERNAL_STOCK') throw new Error('Order stok internal (INTERNAL_STOCK) tidak dapat diinvoice');
         if (!['READY_TO_SHIP', 'DELIVERED'].includes(order.productionStatus) || order.billingStatus !== 'READY_TO_BILL') {
           throw new Error(`Order belum siap ditagih. Status produksi: ${order.productionStatus}, billing: ${order.billingStatus}`);
         }
@@ -494,14 +731,22 @@ export async function POST(req: NextRequest) {
         if (existingInvoice) throw new Error('Invoice untuk order ini sudah ada (double invoice dicegah)');
         const [task] = await tx.select().from(productionTasks).where(eq(productionTasks.orderId, orderId));
         const [wip] = await tx.select().from(wipValuations).where(eq(wipValuations.orderId, orderId));
-        const qtyBilled = task && task.actualQty > 0 ? task.actualQty : order.quantityOrdered;
+        const isMtsAllocated = Number(order.allocatedQty || 0) > 0;
+        const qtyBilled = isMtsAllocated ? Number(order.allocatedQty) : (task && task.actualQty > 0 ? task.actualQty : order.quantityOrdered);
         const dpp = qtyBilled * Number(order.unitPrice);
         const ppn = Math.round(dpp * 0.11);
         const pph23 = applyPph23 ? Math.round(dpp * 0.02) : 0;
         const piutangAmount = dpp + ppn - pph23;
         const invNo = `INV-MDL-${Date.now().toString().slice(-8)}`;
         await tx.insert(invoices).values({ orderId: order.id, invoiceNumber: invNo, taxInvoiceNumber: nsfp || '010.000-26.00000001', dppAmount: String(dpp.toFixed(2)), ppnAmount: String(ppn.toFixed(2)), pph23Amount: String(pph23.toFixed(2)), totalAmount: String(piutangAmount.toFixed(2)), dueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10), issuedBy: session.id });
-        const cogsTotal = wip ? Number(wip.totalWipCost) : Math.round(dpp * 0.55);
+        let cogsTotal: number;
+        if (isMtsAllocated) {
+          cogsTotal = qtyBilled * Number(order.allocatedUnitCost || 0);
+        } else {
+          const finRows = await tx.select().from(inventoryLedger).where(and(eq(inventoryLedger.orderId, order.id), eq(inventoryLedger.movementType, 'IN_FINISHED_GOOD')));
+          const ledgerCogs = finRows.reduce((sum:number,l:any) => sum + (Number(l.qtyIn || 0) * Number(l.unitCost || 0)), 0);
+          cogsTotal = ledgerCogs > 0 ? ledgerCogs : (wip ? Number(wip.totalWipCost) : Math.round(dpp * 0.55));
+        }
         const journalLines = [
           { accountCode: '1121', description: `Piutang Usaha ${order.clientName} (${invNo})`, debit: piutangAmount },
           ...(pph23 > 0 ? [{ accountCode: '1162', description: `PPh Pasal 23 Dibayar Dimuka (${invNo})`, debit: pph23 }] : []),
@@ -511,10 +756,13 @@ export async function POST(req: NextRequest) {
           { accountCode: '1143', description: `Pengeluaran Barang Jadi ${order.wmsPoNumber}`, credit: cogsTotal },
         ];
         await postAutoJournal(tx, { referenceNo: invNo, sourceModule: 'SALES', createdBy: session.id, lines: journalLines });
-        // record OUT_DELIVERY only if not already recorded for this order
-        const existingOut = await tx.select({ id: inventoryLedger.id }).from(inventoryLedger).where(and(eq(inventoryLedger.orderId, order.id), eq(inventoryLedger.movementType, 'OUT_DELIVERY')));
-        if (order.produkId && existingOut.length === 0) {
-          await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: order.produkId, orderId: order.id, movementType: 'OUT_DELIVERY', referenceNo: invNo, qtyOut: qtyBilled, unitCost: qtyBilled > 0 ? cogsTotal / qtyBilled : 0, createdBy: session.id });
+        // Jalur MTS: stok sudah keluar dari ember ALLOCATED saat DELIVER_ORDER, jangan potong lagi di invoice.
+        // Jalur lama: record OUT_DELIVERY only if not already recorded for this order
+        if (!isMtsAllocated) {
+          const existingOut = await tx.select({ id: inventoryLedger.id }).from(inventoryLedger).where(and(eq(inventoryLedger.orderId, order.id), eq(inventoryLedger.movementType, 'OUT_DELIVERY')));
+          if (order.produkId && existingOut.length === 0) {
+            await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: order.produkId, orderId: order.id, movementType: 'OUT_DELIVERY', stockBucket: 'ACTIVE', referenceNo: invNo, qtyOut: qtyBilled, unitCost: qtyBilled > 0 ? cogsTotal / qtyBilled : 0, createdBy: session.id });
+          }
         }
         await tx.update(wmsOrders).set({ billingStatus: 'INVOICED', productionStatus: order.productionStatus === 'READY_TO_SHIP' ? 'DELIVERED' : order.productionStatus }).where(and(eq(wmsOrders.id, orderId), eq(wmsOrders.billingStatus, 'READY_TO_BILL')));
         return { invoiceNumber: invNo, dpp, ppn, pph23, totalAmount: piutangAmount };
@@ -544,7 +792,15 @@ export async function POST(req: NextRequest) {
         if (scopeVal === 'FINISHED_GOOD' || scopeVal === 'ALL') {
           const produkRows = await tx.select().from(masterProduk);
           for (const p of produkRows) {
-            items.push({ soId: so.id, itemType: 'FINISHED_GOOD', produkId: p.id, rackLocation: null, systemQty: String(Number(p.currentStock).toFixed(2)), physicalQty: String(Number(p.currentStock).toFixed(2)), varianceQty: '0.00', unitCost: String(Number(p.baseSellingPrice || 0).toFixed(2)), varianceValue: '0.00', reason: null });
+            const fgUnitCost = Number(p.avgCost || 0) > 0 ? Number(p.avgCost) : Number(p.standardCost || 0);
+            const fgCostStr = String(fgUnitCost.toFixed(2));
+            items.push({ soId: so.id, itemType: 'FINISHED_GOOD', produkId: p.id, rackLocation: null, stockBucket: 'ACTIVE', systemQty: String(Number(p.currentStock).toFixed(2)), physicalQty: String(Number(p.currentStock).toFixed(2)), varianceQty: '0.00', unitCost: fgCostStr, varianceValue: '0.00', reason: null });
+            if (Number(p.quarantineStock || 0) > 0) {
+              items.push({ soId: so.id, itemType: 'FINISHED_GOOD', produkId: p.id, rackLocation: null, stockBucket: 'QUARANTINE', systemQty: String(Number(p.quarantineStock).toFixed(2)), physicalQty: String(Number(p.quarantineStock).toFixed(2)), varianceQty: '0.00', unitCost: fgCostStr, varianceValue: '0.00', reason: null });
+            }
+            if (Number(p.allocatedStock || 0) > 0) {
+              items.push({ soId: so.id, itemType: 'FINISHED_GOOD', produkId: p.id, rackLocation: null, stockBucket: 'ALLOCATED', systemQty: String(Number(p.allocatedStock).toFixed(2)), physicalQty: String(Number(p.allocatedStock).toFixed(2)), varianceQty: '0.00', unitCost: fgCostStr, varianceValue: '0.00', reason: null });
+            }
           }
         }
         if (items.length > 0) await tx.insert(stockOpnameItems).values(items);
@@ -650,8 +906,24 @@ export async function POST(req: NextRequest) {
               { accountCode: '5205', description: 'Koreksi Selisih SO ' + (bhn?.name || ''), credit: varianceVal },
             ]});
           } else if (item.itemType === 'FINISHED_GOOD' && item.produkId) {
-            await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: item.produkId, movementType: 'ADJUSTMENT_SO', referenceNo: so.soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost, createdBy: session.id, allowNegative: false });
-            // Optional FG adjustment journal can be added later; keep stock accurate now.
+            const [prod] = await tx.select().from(masterProduk).where(eq(masterProduk.id, item.produkId));
+            const bucket = (((item as any).stockBucket || 'ACTIVE') as 'ACTIVE' | 'QUARANTINE' | 'ALLOCATED');
+            const effectiveUnitCost = prod ? (Number(prod.avgCost || 0) > 0 ? Number(prod.avgCost) : Number(prod.standardCost || 0)) : unitCost;
+            const fgUnitCost = effectiveUnitCost > 0 ? effectiveUnitCost : unitCost;
+            const fgVarianceVal = Math.abs(diff) * fgUnitCost;
+            if (fgUnitCost !== unitCost) {
+              await tx.update(stockOpnameItems).set({ varianceValue: String(fgVarianceVal.toFixed(2)) }).where(eq(stockOpnameItems.id, item.id));
+            }
+            await recordStockMovement(tx, { itemType: 'FINISHED_GOOD', produkId: item.produkId, movementType: 'ADJUSTMENT_SO', stockBucket: bucket, referenceNo: so.soNumber, qtyIn: diff > 0 ? diff : 0, qtyOut: diff < 0 ? Math.abs(diff) : 0, unitCost: fgUnitCost, createdBy: session.id, allowNegative: false });
+            if (fgVarianceVal > 0) {
+              await postAutoJournal(tx, { referenceNo: so.soNumber, sourceModule: 'STOCK_OPNAME', createdBy: session.id, lines: diff < 0 ? [
+                { accountCode: '5205', description: 'Selisih Kurang SO Barang Jadi [' + bucket + '] ' + (prod?.name || item.produkId), debit: fgVarianceVal },
+                { accountCode: '1143', description: 'Penyesuaian Stok Barang Jadi [' + bucket + '] ' + (prod?.productCode || ''), credit: fgVarianceVal },
+              ] : [
+                { accountCode: '1143', description: 'Penyesuaian Lebih SO Barang Jadi [' + bucket + '] ' + (prod?.productCode || ''), debit: fgVarianceVal },
+                { accountCode: '5205', description: 'Koreksi Selisih SO Barang Jadi [' + bucket + '] ' + (prod?.name || ''), credit: fgVarianceVal },
+              ]});
+            }
           }
         }
         await tx.update(stockOpnames).set({ status: 'APPROVED', approvedBy: session.id }).where(eq(stockOpnames.id, soId));
@@ -991,7 +1263,7 @@ export async function POST(req: NextRequest) {
         // reverse OUT_DELIVERY ledger for this invoice ref (best-effort)
         const ledgers = await tx.select().from(inventoryLedger).where(eq(inventoryLedger.referenceNo, inv.invoiceNumber));
         for (const l of ledgers) {
-          if (l.movementType === 'OUT_DELIVERY' && l.produkId) {
+          if (l.movementType === 'OUT_DELIVERY' && l.produkId && ((l as any).stockBucket || 'ACTIVE') === 'ACTIVE') {
             const [p] = await tx.select().from(masterProduk).where(eq(masterProduk.id,l.produkId));
             if (p) {
               const restored = Number(p.currentStock) + Number(l.qtyOut||0);
@@ -1063,12 +1335,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({success:true,ok:true});
     }
 ﻿    if (action === 'ADMIN_IMPORT_DATA') {
-      needAdmin();
       const { entity, mode, rows } = body;
       if (!entity || !Array.isArray(rows)) return badRequest('entity dan rows wajib diisi');
+      const importAllowed = entity === 'internal_spk'
+        ? ['ADMIN', 'HOD'].includes(session.role)
+        : entity === 'wms_orders'
+          ? ['ADMIN', 'HOD', 'STAFF_ADMIN'].includes(session.role)
+          : session.role === 'ADMIN';
+      if (!importAllowed) throw new Error('Akses import untuk entitas ' + entity + ' ditolak untuk role ' + session.role);
       const m = (mode || 'PREVIEW').toUpperCase();
       if (!['PREVIEW','COMMIT'].includes(m)) return badRequest('mode harus PREVIEW atau COMMIT');
-      const allowed = ['users','bahan','produk','bom','machines','customers','suppliers','coa','wms_orders','jurnal_saldo_awal'];
+      const allowed = ['users','bahan','produk','bom','machines','customers','suppliers','coa','wms_orders','jurnal_saldo_awal','internal_spk'];
       if (!allowed.includes(entity)) return badRequest('entity tidak didukung');
 
       const normBool = (v:any, def:boolean|null=null) => {
@@ -1147,10 +1424,10 @@ export async function POST(req: NextRequest) {
             const existing = byEmail.get(email);
             if (!existing) {
               if (!name || !password || !role) { preview.push(err(rowNum,email,'User baru wajib isi name,password,role')); continue; }
-              if (!['ADMIN','HOD','OPERATOR','FAT'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid (ADMIN|HOD|OPERATOR|FAT)')); continue; }
+              if (!['ADMIN','HOD','OPERATOR','FAT','STAFF_ADMIN'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid (ADMIN|HOD|OPERATOR|FAT|STAFF_ADMIN)')); continue; }
               preview.push(ok(rowNum,email,'INSERT','User baru akan dibuat', { email,name,role,isActive:!!isActive, hasPassword:true }));
             } else {
-              if (role && !['ADMIN','HOD','OPERATOR','FAT'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid')); continue; }
+              if (role && !['ADMIN','HOD','OPERATOR','FAT','STAFF_ADMIN'].includes(role)) { preview.push(err(rowNum,email,'role tidak valid')); continue; }
               if (existing.id === session.id && ((role && role !== 'ADMIN') || isActive === false)) { preview.push(err(rowNum,email,'Tidak boleh menurunkan role/nonaktifkan akun sendiri')); continue; }
               preview.push(ok(rowNum,email,'UPDATE','User existing akan diupdate' + (password ? ' (password direset)' : ''), { email,name:name||existing.name,role:role||existing.role,isActive: isActive==null?existing.isActive:!!isActive, hasPassword: !!password }));
             }
@@ -1195,21 +1472,22 @@ export async function POST(req: NextRequest) {
             const category = normStr(r.category) || null;
             const price = normNum(r.base_selling_price); const stock = normNum(r.current_stock);
             const minStock = normNum(r.min_stock_threshold); const standardCost = normNum(r.standard_cost);
+            const quarantineStock = normNum(r.quarantine_stock); const allocatedStock = normNum(r.allocated_stock);
             const notes = normStr(r.notes || r.description || r.keterangan) || null;
             const isActive = normBool(r.is_active ?? r.status ?? r.aktif, true);
             const specs = { material: normStr(r.material), size: normStr(r.size), color: normStr(r.color), finishing: normStr(r.finishing) };
             if (!code) { preview.push(err(rowNum,code,'kode_produk/product_code wajib diisi')); continue; }
             const key='prd:'+code.toLowerCase(); if (seen.has(key)) { preview.push(err(rowNum,code,'Duplikat kode_produk di file import')); continue; } seen.add(key);
-            if ([price,stock,minStock,standardCost].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,code,'harga_jual/stok_minimum/hpp_standar/stok_saat_ini harus angka')); continue; }
-            if ((price??0) < 0 || (stock??0) < 0 || (minStock??0) < 0 || (standardCost??0) < 0) { preview.push(err(rowNum,code,'Nilai angka tidak boleh negatif')); continue; }
+            if ([price,stock,minStock,standardCost,quarantineStock,allocatedStock].some(v=>Number.isNaN(v))) { preview.push(err(rowNum,code,'harga_jual/stok_minimum/hpp_standar/stok_saat_ini/stok_karantina/stok_alokasi harus angka')); continue; }
+            if ((price??0) < 0 || (stock??0) < 0 || (minStock??0) < 0 || (standardCost??0) < 0 || (quarantineStock??0) < 0 || (allocatedStock??0) < 0) { preview.push(err(rowNum,code,'Nilai angka tidak boleh negatif')); continue; }
             const existing = byProduct.get(code.toLowerCase());
             if (!existing) {
               if (!name || !unit) { preview.push(err(rowNum,code,'Produk baru wajib isi nama_produk dan satuan')); continue; }
-              preview.push(ok(rowNum,code,'INSERT','Produk baru akan dibuat', { product_code:code,name,category,unit,base_selling_price:price??0,min_stock_threshold:minStock??0,standard_cost:standardCost??0,notes,is_active:isActive==null?true:!!isActive,current_stock:stock??0,specs }));
+              preview.push(ok(rowNum,code,'INSERT','Produk baru akan dibuat', { product_code:code,name,category,unit,base_selling_price:price??0,min_stock_threshold:minStock??0,standard_cost:standardCost??0,notes,is_active:isActive==null?true:!!isActive,current_stock:stock??0,quarantine_stock:quarantineStock??0,allocated_stock:allocatedStock??0,specs }));
             } else {
               const newStock = stock==null ? null : Number(stock);
               const diff = newStock==null ? 0 : (newStock - Number(existing.currentStock));
-              preview.push(ok(rowNum,code,'UPDATE','Produk existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ')') : ''), { product_code:code,name:name||existing.name,category:category ?? (existing as any).category ?? null,unit:unit||existing.unit,base_selling_price:price??Number(existing.baseSellingPrice),min_stock_threshold:minStock??Number((existing as any).minStockThreshold||0),standard_cost:standardCost??Number((existing as any).standardCost||0),notes:notes ?? (existing as any).notes ?? null,is_active:isActive==null?((existing as any).isActive ?? true):!!isActive,current_stock:newStock,specs,stockDiff:diff }));
+              preview.push(ok(rowNum,code,'UPDATE','Produk existing akan diupdate' + (newStock!=null && diff!==0 ? (' (stok ' + existing.currentStock + ' -> ' + newStock + ')') : ''), { product_code:code,name:name||existing.name,category:category ?? (existing as any).category ?? null,unit:unit||existing.unit,base_selling_price:price??Number(existing.baseSellingPrice),min_stock_threshold:minStock??Number((existing as any).minStockThreshold||0),standard_cost:standardCost??Number((existing as any).standardCost||0),notes:notes ?? (existing as any).notes ?? null,is_active:isActive==null?((existing as any).isActive ?? true):!!isActive,current_stock:newStock,quarantine_stock:quarantineStock,allocated_stock:allocatedStock,specs,stockDiff:diff }));
             }
           } else if (entity === 'bom') {
             const pcode = normStr(r.product_code); const scode = normStr(r.sku_code);
@@ -1287,6 +1565,18 @@ export async function POST(req: NextRequest) {
               if (deadline === 'INVALID') { preview.push(err(rowNum,po,'Format deadline tidak valid')); continue; }
               preview.push(ok(rowNum,po,'UPDATE','Order WMS existing akan diupdate', { wms_po_number:po,client_name:client||existing.clientName,product_code:pcode||null,produk_id:prod?.id||existing.produkId,item_name:itemName||existing.itemName,quantity_ordered:qty??existing.quantityOrdered,unit:unit||existing.unit,unit_price:price??Number(existing.unitPrice),deadline: deadline instanceof Date ? deadline.toISOString() : (existing.deadline ? new Date(existing.deadline).toISOString() : null) }));
             }
+          } else if (entity === 'internal_spk') {
+            const pcode = normStr(r.product_code);
+            const targetQty = normInt(r.target_qty ?? r.quantity_ordered);
+            const deadline = normDate(r.deadline);
+            const notes = normStr(r.notes) || null;
+            if (!pcode) { preview.push(err(rowNum,pcode,'product_code wajib diisi')); continue; }
+            const key='spk-stok:'+pcode.toLowerCase()+':'+rowNum; seen.add(key);
+            const prod = byProduct.get(pcode.toLowerCase());
+            if (!prod) { preview.push(err(rowNum,pcode,'product_code "' + pcode + '" tidak ditemukan')); continue; }
+            if (targetQty==null || Number.isNaN(targetQty) || (targetQty as number) <= 0) { preview.push(err(rowNum,pcode,'Target Qty harus bilangan bulat > 0')); continue; }
+            if (deadline === 'INVALID') { preview.push(err(rowNum,pcode,'Format deadline tidak valid (gunakan YYYY-MM-DD)')); continue; }
+            preview.push(ok(rowNum,pcode,'INSERT','SPK target stok internal akan dibuat untuk ' + prod.name, { product_code:pcode, produk_id:prod.id, item_name:prod.name, unit:prod.unit, target_qty:targetQty, deadline: deadline instanceof Date ? deadline.toISOString() : null, notes }));
           } else if (entity === 'jurnal_saldo_awal') {
             const refNo = normStr(r.reference_no || r.no_referensi);
             const tanggal = normDate(r.tanggal);
@@ -1381,7 +1671,7 @@ export async function POST(req: NextRequest) {
             const mergedSpecs = { ...((existing?.defaultSpecs as any) || {}) };
             for (const k of ['material','size','color','finishing']) { const val = normStr((n.specs||{})[k]); if (val) mergedSpecs[k] = val; else if (mergedSpecs[k] == null) mergedSpecs[k] = ''; }
             if (!existing) {
-              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, category:n.category||null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), minStockThreshold:String(Number(n.min_stock_threshold||0)), standardCost:String(Number(n.standard_cost||0)), notes:n.notes||null, isActive: typeof n.is_active==='boolean'?n.is_active:true, defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)) }).returning();
+              const [p] = await tx.insert(masterProduk).values({ productCode:n.product_code, name:n.name, category:n.category||null, unit:n.unit, baseSellingPrice:String(Number(n.base_selling_price||0)), minStockThreshold:String(Number(n.min_stock_threshold||0)), standardCost:String(Number(n.standard_cost||0)), notes:n.notes||null, isActive: typeof n.is_active==='boolean'?n.is_active:true, defaultSpecs: mergedSpecs, currentStock:String(Number(n.current_stock||0)), quarantineStock:String(Number(n.quarantine_stock||0)), allocatedStock:String(Number(n.allocated_stock||0)) }).returning();
               const initQty = Number(n.current_stock||0);
               if (initQty > 0) {
                 await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:p.id, movementType:'SALDO_AWAL', referenceNo:'IMPORT-INIT-'+p.productCode, qtyIn:String(initQty.toFixed(2)), qtyOut:'0.00', balanceQty:String(initQty.toFixed(2)), unitCost:String(Number(n.standard_cost || n.base_selling_price||0).toFixed(2)), totalValue:String((initQty*Number(n.standard_cost || n.base_selling_price||0)).toFixed(2)), createdBy: session.id });
@@ -1394,6 +1684,18 @@ export async function POST(req: NextRequest) {
                 const diff = newStock - Number(existing.currentStock);
                 patch.currentStock = String(newStock.toFixed(2));
                 await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', referenceNo:'IMPORT-ADJ-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diff>0?String(diff.toFixed(2)):'0.00', qtyOut: diff<0?String(Math.abs(diff).toFixed(2)):'0.00', balanceQty:String(newStock.toFixed(2)), unitCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diff)*Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
+              }
+              const newQuarantine = n.quarantine_stock==null ? null : Number(n.quarantine_stock);
+              if (newQuarantine != null && Number(newQuarantine) !== Number((existing as any).quarantineStock || 0)) {
+                const diffQ = newQuarantine - Number((existing as any).quarantineStock || 0);
+                patch.quarantineStock = String(newQuarantine.toFixed(2));
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', stockBucket:'QUARANTINE', referenceNo:'IMPORT-ADJ-Q-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diffQ>0?String(diffQ.toFixed(2)):'0.00', qtyOut: diffQ<0?String(Math.abs(diffQ).toFixed(2)):'0.00', balanceQty:String(newQuarantine.toFixed(2)), unitCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diffQ)*Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
+              }
+              const newAllocated = n.allocated_stock==null ? null : Number(n.allocated_stock);
+              if (newAllocated != null && Number(newAllocated) !== Number((existing as any).allocatedStock || 0)) {
+                const diffA = newAllocated - Number((existing as any).allocatedStock || 0);
+                patch.allocatedStock = String(newAllocated.toFixed(2));
+                await tx.insert(inventoryLedger).values({ itemType:'FINISHED_GOOD', produkId:existing.id, movementType:'ADJUSTMENT_SO', stockBucket:'ALLOCATED', referenceNo:'IMPORT-ADJ-A-'+existing.productCode+'-'+Date.now().toString().slice(-6), qtyIn: diffA>0?String(diffA.toFixed(2)):'0.00', qtyOut: diffA<0?String(Math.abs(diffA).toFixed(2)):'0.00', balanceQty:String(newAllocated.toFixed(2)), unitCost:String(Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice).toFixed(2)), totalValue:String((Math.abs(diffA)*Number(n.standard_cost ?? (existing as any).standardCost ?? n.base_selling_price ?? existing.baseSellingPrice)).toFixed(2)), createdBy: session.id });
               }
               await tx.update(masterProduk).set(patch).where(eq(masterProduk.id, existing.id));
               updated++;
@@ -1432,6 +1734,18 @@ export async function POST(req: NextRequest) {
               await tx.update(wmsOrders).set({ clientName:n.client_name, produkId:n.produk_id||existing.produkId, itemName:n.item_name, quantityOrdered:Number(n.quantity_ordered), unit:n.unit, unitPrice:String(Number(n.unit_price ?? existing.unitPrice)), deadline: n.deadline ? new Date(n.deadline) : existing.deadline }).where(eq(wmsOrders.id, existing.id));
               updated++;
             }
+          } else if (entity === 'internal_spk') {
+            const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            let poNum = '';
+            let exists = true;
+            for (let attempt = 0; attempt < 20 && exists; attempt++) {
+              poNum = `SPK-STOK-${dateStr}-${Math.floor(1000 + Math.random() * 9000)}`;
+              const [dup] = await tx.select({ id: wmsOrders.id }).from(wmsOrders).where(eq(wmsOrders.wmsPoNumber, poNum));
+              exists = !!dup;
+            }
+            if (exists) throw new Error('Gagal membuat nomor SPK stok yang unik');
+            await tx.insert(wmsOrders).values({ wmsPoNumber:poNum, clientName:'STOK INTERNAL MODDULAND', produkId:n.produk_id, itemName:n.item_name, quantityOrdered:Number(n.target_qty), unit:n.unit, unitPrice:'0', deadline: n.deadline ? new Date(n.deadline) : null, specifications:{ source:'INTERNAL_STOCK', imported:true, notes:n.notes||'' }, productionStatus:'NEW_FROM_WMS', billingStatus:'UNBILLED', orderType:'INTERNAL_STOCK' });
+            inserted++;
           } else if (entity === 'jurnal_saldo_awal') {
             const journalNo = 'JU-IMP-' + Date.now().toString().slice(-8) + '-' + String(inserted+updated+1).padStart(3,'0');
             await tx.insert(jurnalUmum).values({

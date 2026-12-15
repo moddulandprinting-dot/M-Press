@@ -15,7 +15,7 @@
 } from 'drizzle-orm/pg-core';
 
 // ================= ENUMS =================
-export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'HOD', 'OPERATOR', 'FAT']);
+export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'HOD', 'OPERATOR', 'FAT', 'STAFF_ADMIN']);
 export const machineCategoryEnum = pgEnum('machine_category', ['OFFSET', 'DIGITAL', 'FINISHING']);
 export const machineStatusEnum = pgEnum('machine_status', ['IDLE', 'RUNNING', 'MAINTENANCE']);
 export const coaTypeEnum = pgEnum('coa_type', ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'COGS', 'EXPENSE']);
@@ -29,6 +29,11 @@ export const movementTypeEnum = pgEnum('movement_type', [
   'IN_FINISHED_GOOD',
   'OUT_DELIVERY',
   'ADJUSTMENT_SO',
+  'IN_QUARANTINE',
+  'QC_APPROVED_TO_ACTIVE',
+  'OUT_QUARANTINE_REJECT',
+  'TO_ALLOCATED',
+  'OUT_OF_ALLOCATION',
 ]);
 export const paymentMethodEnum = pgEnum('payment_method', ['CASH', 'CREDIT']);
 export const purchaseStatusEnum = pgEnum('purchase_status', ['POSTED', 'PAID']);
@@ -42,6 +47,9 @@ export const productionStatusEnum = pgEnum('production_status', [
   'FINISHING_QC',
   'READY_TO_SHIP',
   'DELIVERED',
+  'CONFIRMED_ALLOCATED',
+  'AWAITING_QC',
+  'STOCKED',
 ]);
 export const billingStatusEnum = pgEnum('billing_status', [
   'UNBILLED',
@@ -63,6 +71,8 @@ export const journalSourceEnum = pgEnum('journal_source', [
 ]);
 export const webhookDirectionEnum = pgEnum('webhook_direction', ['INBOUND', 'OUTBOUND']);
 export const webhookStatusEnum = pgEnum('webhook_status', ['SUCCESS', 'FAILED']);
+export const orderTypeEnum = pgEnum('order_type', ['CUSTOMER_ORDER', 'INTERNAL_STOCK']);
+export const stockBucketEnum = pgEnum('stock_bucket', ['ACTIVE', 'QUARANTINE', 'ALLOCATED']);
 
 // ================= KELOMPOK 1: MASTER DATA =================
 export const users = pgTable('users', {
@@ -120,6 +130,9 @@ export const masterProduk = pgTable('master_produk', {
   notes: text('notes'),
   isActive: boolean('is_active').notNull().default(true),
   currentStock: numeric('current_stock', { precision: 14, scale: 2 }).notNull().default('0'),
+  quarantineStock: numeric('quarantine_stock', { precision: 14, scale: 2 }).notNull().default('0'),
+  allocatedStock: numeric('allocated_stock', { precision: 14, scale: 2 }).notNull().default('0'),
+  avgCost: numeric('avg_cost', { precision: 14, scale: 2 }).notNull().default('0'),
 });
 
 export const masterStandarProduk = pgTable('master_standar_produk', {
@@ -189,6 +202,7 @@ export const stockOpnameItems = pgTable('stock_opname_items', {
   unitCost: numeric('unit_cost', { precision: 14, scale: 2 }).notNull().default('0'),
   varianceValue: numeric('variance_value', { precision: 14, scale: 2 }).notNull().default('0'),
   reason: text('reason'),
+  stockBucket: stockBucketEnum('stock_bucket').notNull().default('ACTIVE'),
 });
 
 // ================= KELOMPOK 3: PRODUKSI, WIP & PENYIMPANAN =================
@@ -208,6 +222,11 @@ export const wmsOrders = pgTable('wms_orders', {
   storageRackCode: varchar('storage_rack_code', { length: 50 }),
   productionStatus: productionStatusEnum('production_status').notNull().default('NEW_FROM_WMS'),
   billingStatus: billingStatusEnum('billing_status').notNull().default('UNBILLED'),
+  orderType: orderTypeEnum('order_type').notNull().default('CUSTOMER_ORDER'),
+  allocatedQty: integer('allocated_qty').notNull().default(0),
+  allocatedUnitCost: numeric('allocated_unit_cost', { precision: 14, scale: 2 }).notNull().default('0'),
+  allocatedAt: timestamp('allocated_at'),
+  allocatedBy: uuid('allocated_by').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (t) => [
   index('wms_orders_production_status_idx').on(t.productionStatus),
@@ -226,6 +245,7 @@ export const inventoryLedger = pgTable('inventory_ledger', {
   balanceQty: numeric('balance_qty', { precision: 14, scale: 2 }).notNull().default('0'),
   unitCost: numeric('unit_cost', { precision: 14, scale: 2 }).notNull().default('0'),
   totalValue: numeric('total_value', { precision: 14, scale: 2 }).notNull().default('0'),
+  stockBucket: stockBucketEnum('stock_bucket').notNull().default('ACTIVE'),
   createdBy: uuid('created_by').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (t) => [
