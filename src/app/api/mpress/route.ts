@@ -333,22 +333,19 @@ export async function POST(req: NextRequest) {
         if (machineToUse) await tx.update(machines).set({ status: 'RUNNING' }).where(eq(machines.id, machineToUse));
         const bomList = order.produkId ? await tx.select().from(masterStandarProduk).where(eq(masterStandarProduk.productId, order.produkId)) : [];
         let totalMaterialCost = 0;
-        if (bomList.length > 0) {
-          for (const bom of bomList) {
-            const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bom.bahanId));
-            if (!bhn) throw new Error('Bahan BOM tidak ditemukan');
-            const wasteFactor = 1 + (Number(bom.wasteAllowancePct || 0) / 100);
-            const qtyNeeded = Number(bom.qtyPerUnit) * Number(order.quantityOrdered) * wasteFactor;
-            const unitCost = Number(bhn.movingAvgCost);
-            const { totalValue } = await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: bhn.id, orderId: order.id, movementType: 'OUT_PRODUCTION', referenceNo: order.wmsPoNumber, qtyOut: qtyNeeded, unitCost, createdBy: session.id });
-            totalMaterialCost += totalValue;
+        if (bomList.length === 0) {
+          throw new Error('Produk belum memiliki BOM. Silakan lengkapi standar pemakaian bahan (BOM) terlebih dahulu.');
+        }
+        for (const bom of bomList) {
+          const [bhn] = await tx.select().from(masterBahan).where(eq(masterBahan.id, bom.bahanId));
+          if (!bhn) throw new Error('Bahan BOM tidak ditemukan');
+          const wasteFactor = 1 + (Number(bom.wasteAllowancePct || 0) / 100);
+          const qtyNeeded = Number(bom.qtyPerUnit) * Number(order.quantityOrdered) * wasteFactor;
+          if (!Number.isFinite(qtyNeeded) || qtyNeeded <= 0) {
+            throw new Error(`Qty pemakaian bahan tidak valid untuk ${bhn.name}. Periksa qty_per_unit BOM dan qty order.`);
           }
-        } else {
-          const [firstBahan] = await tx.select().from(masterBahan).limit(1);
-          if (!firstBahan) throw new Error('Tidak ada bahan baku tersedia');
-          const qtyNeeded = Number(order.quantityOrdered) * 2;
-          const unitCost = Number(firstBahan.movingAvgCost);
-          const { totalValue } = await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: firstBahan.id, orderId: order.id, movementType: 'OUT_PRODUCTION', referenceNo: order.wmsPoNumber, qtyOut: qtyNeeded, unitCost, createdBy: session.id });
+          const unitCost = Number(bhn.movingAvgCost);
+          const { totalValue } = await recordStockMovement(tx, { itemType: 'RAW_MATERIAL', bahanId: bhn.id, orderId: order.id, movementType: 'OUT_PRODUCTION', referenceNo: order.wmsPoNumber, qtyOut: qtyNeeded, unitCost, createdBy: session.id });
           totalMaterialCost += totalValue;
         }
         const batchNumber = `BATCH-${Date.now().toString().slice(-8)}`;
