@@ -13,7 +13,7 @@ export default function BrandLogo({ className = 'w-9 h-9', iconClassName = 'w-5 
   }
   return (
     <img
-      src="/logo-modduland.png"
+      src="/logo-modduland.png?v=4"
       alt="Logo MODULLAND"
       className={`${className} rounded-xl object-contain bg-white p-0.5 border border-[#E2E8F0]`}
       onError={() => setFailed(true)}
